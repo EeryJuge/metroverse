@@ -116,6 +116,7 @@ export function StatsPanel() {
     ['Lines', String(s.lines)],
     ['Stations', String(s.stations)],
     ['Interchanges', String(s.interchanges)],
+    ['Walking transfers', String(s.transfers)],
     ['Route length', formatKm(s.totalLengthM)],
     ['Avg. spacing', s.avgSpacingM ? formatKm(s.avgSpacingM) : '—'],
     ['Terminals', String(s.terminals)],

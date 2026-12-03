@@ -7,8 +7,9 @@ import type { LngLat } from '../network/types';
 import { baseStyle, basemapById } from './styles';
 import {
   SEGMENT_LAYERS, SRC, STATION_LAYERS, addNetworkLayers, applyLabelTheme, draftGeoJSON,
-  segmentsGeoJSON, setSourceData, stationsGeoJSON,
+  segmentsGeoJSON, setSourceData, stationsGeoJSON, transfersGeoJSON,
 } from './networkLayers';
+import { transferLinks } from '../network/ops';
 import { fitPadding, setMapInstance } from './mapRef';
 
 interface Hit {
@@ -34,7 +35,9 @@ export function MapView() {
   const activeLineId = useEditor((s) => s.activeLineId);
 
   const segData = useMemo(() => (network ? segmentsGeoJSON(network) : null), [network]);
-  const stData = useMemo(() => (network ? stationsGeoJSON(network) : null), [network]);
+  const links = useMemo(() => (network ? transferLinks(network) : []), [network]);
+  const stData = useMemo(() => (network ? stationsGeoJSON(network, links) : null), [network, links]);
+  const trData = useMemo(() => (network ? transfersGeoJSON(network, links) : null), [network, links]);
   const origData = useMemo(() => (original ? segmentsGeoJSON(original) : null), [original]);
 
   // ---------- create the map once ----------
@@ -75,7 +78,9 @@ export function MapView() {
       const net = cur.project?.network;
       if (net) {
         setSourceData(map, SRC.segs, segmentsGeoJSON(net));
-        setSourceData(map, SRC.stations, stationsGeoJSON(net));
+        const l = transferLinks(net);
+        setSourceData(map, SRC.stations, stationsGeoJSON(net, l));
+        setSourceData(map, SRC.transfers, transfersGeoJSON(net, l));
       }
       if (cur.project?.originalNetworkSnapshot) setSourceData(map, SRC.original, segmentsGeoJSON(cur.project.originalNetworkSnapshot));
       map.fire('mv:ready');
@@ -123,10 +128,11 @@ export function MapView() {
   // ---------- data ----------
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !readyRef.current || !segData || !stData) return;
+    if (!map || !readyRef.current || !segData || !stData || !trData) return;
     setSourceData(map, SRC.segs, segData);
     setSourceData(map, SRC.stations, stData);
-  }, [segData, stData]);
+    setSourceData(map, SRC.transfers, trData);
+  }, [segData, stData, trData]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -159,7 +165,7 @@ export function MapView() {
     const apply = () => {
       const vis = (on: boolean) => (on ? 'visible' : 'none');
       for (const id of ['mv-seg', 'mv-seg-rail', 'mv-seg-brt', 'mv-seg-highlight', 'mv-seg-selected']) map.setLayoutProperty(id, 'visibility', vis(layers.lines));
-      for (const id of [...STATION_LAYERS, 'mv-st-selected', 'mv-st-hover']) map.setLayoutProperty(id, 'visibility', vis(layers.stations));
+      for (const id of [...STATION_LAYERS, 'mv-st-selected', 'mv-st-hover', 'mv-transfers']) map.setLayoutProperty(id, 'visibility', vis(layers.stations));
       map.setLayoutProperty('mv-labels', 'visibility', vis(layers.labels && layers.stations));
       map.setLayoutProperty('mv-original', 'visibility', vis(layers.original));
     };

@@ -29,7 +29,6 @@ export interface ParseResult {
 
 const SAME_NAME_RADIUS = 900; // m — stops with the same name closer than this are one station
 const ANY_NAME_RADIUS = 60; // m — stops this close are one station whatever their names
-const STATION_NODE_RADIUS = 700; // m
 const GAP_TOLERANCE = 40; // m
 
 const NAMED_COLORS: Record<string, string> = {
@@ -132,13 +131,28 @@ export function parseOverpass(json: unknown, opts: { lineTypes?: Record<string, 
   }
   if (unnamedStops) warnings.push({ level: 'warning', message: `${unnamedStops} stop(s) have no name in OSM. They were named "Unnamed station".` });
 
-  // ---- 2. cluster stops into shared stations (this is what creates interchanges) ----
+  // Which line each route belongs to (route_master, or ref; BRT by network).
+  const groupKeyOf = (rd: { rel: OsmRel }) => {
+    const t = rd.rel.tags ?? {};
+    // Bus rapid transit (e.g. İstanbul Metrobüs) runs many overlapping services on one corridor:
+    // show it as one line per network, with branches only where it reaches new stops.
+    if (t.route === 'bus') return { key: `brt:${normalizeName(t.network || 'brt')}`, master: undefined };
+    const m = routeToMaster.get(rd.rel.id);
+    return { key: m ? `m${m.id}` : `r:${t.route}:${t.ref || t.name || rd.rel.id}`, master: m };
+  };
+
+  // ---- 2. cluster stops into stations — only within the same line ----
+  // Different lines never share a station object, even with the same name: a transfer between
+  // two lines is two stations (shown as an interchange link), as in reality. (this is what creates interchanges) ----
   const clusters: Cluster[] = [];
-  const clusterFor = (s: StopRef): Cluster => {
+  const clustersByGroup = new Map<string, Cluster[]>();
+  const clusterFor = (s: StopRef, group: string): Cluster => {
+    const pool = clustersByGroup.get(group) ?? [];
+    clustersByGroup.set(group, pool);
     const norm = s.name ? normalizeName(s.name) : '';
     let best: Cluster | null = null;
     let bestD = Infinity;
-    for (const c of clusters) {
+    for (const c of pool) {
       const d = haversine(c.coord, s.coord);
       const sameName = norm && c.norm === norm && d < SAME_NAME_RADIUS;
       if ((sameName || d < ANY_NAME_RADIUS) && d < bestD) {
@@ -153,6 +167,7 @@ export function parseOverpass(json: unknown, opts: { lineTypes?: Record<string, 
     }
     const c: Cluster = { id: uid('st'), name: s.name, norm, coord: s.coord, osm: new Set([s.osm]), fromStationNode: false };
     clusters.push(c);
+    pool.push(c);
     return c;
   };
   const routeStationIds = new Map<number, string[]>();
@@ -164,7 +179,7 @@ export function parseOverpass(json: unknown, opts: { lineTypes?: Record<string, 
     const ids: string[] = [];
     const pos: LngLat[] = [];
     for (const st of rd.stops) {
-      const c = clusterFor(st);
+      const c = clusterFor(st, groupKeyOf(rd).key);
       if (ids[ids.length - 1] !== c.id) {
         ids.push(c.id);
         pos.push(st.coord);
@@ -194,33 +209,22 @@ export function parseOverpass(json: unknown, opts: { lineTypes?: Record<string, 
   if (fixedJumps) warnings.push({ level: 'warning', message: `${fixedJumps} stop(s) were out of order in OSM (they made long jumps) and were left out. Add them back with the Station tool if needed.` });
   if (skippedPlanned) warnings.push({ level: 'info', message: `${skippedPlanned} planned or under-construction route(s) were not imported.` });
   if (trimmedRoutes) warnings.push({ level: 'info', message: `${trimmedRoutes} route(s) listed their stops twice (both directions); only one direction was used.` });
-  // Snap clusters to proper station nodes (better names and positions).
+  // Unnamed stations take the name of a station node right next to them. Positions stay on the
+  // line's own stop, so stations of different lines keep their real, separate places.
   for (const c of clusters) {
-    let best: OsmNode | null = null;
-    let bestD = STATION_NODE_RADIUS;
-    for (const sn of stationNodes) {
-      const sname = sn.tags?.name ? normalizeName(sn.tags.name) : '';
-      if (c.norm && sname !== c.norm) continue;
-      const d = haversine(coordOf(sn), c.coord);
-      if (d < bestD && (c.norm || d < 150)) { best = sn; bestD = d; }
-    }
-    if (best) {
-      c.coord = coordOf(best);
-      c.name = best.tags?.name || c.name;
-      c.osm.add(`node/${best.id}`);
-      c.fromStationNode = true;
+    if (c.name) continue;
+    const sn = stationNodes.find((n) => haversine(coordOf(n), c.coord) < 150);
+    if (sn?.tags?.name) {
+      c.name = sn.tags.name;
+      c.norm = normalizeName(sn.tags.name);
+      c.osm.add(`node/${sn.id}`);
     }
   }
 
   // ---- 3. group routes into lines ----
   const groups = new Map<string, { master?: OsmRel; routes: RouteData[] }>();
   for (const rd of routeData) {
-    const t = rd.rel.tags ?? {};
-    // Bus rapid transit (e.g. İstanbul Metrobüs) runs many overlapping services on one corridor:
-    // show it as one line per network, with branches only where it reaches new stops.
-    const brtKey = t.route === 'bus' ? `brt:${normalizeName(t.network || 'brt')}` : null;
-    const m = brtKey ? undefined : routeToMaster.get(rd.rel.id);
-    const key = brtKey ?? (m ? `m${m.id}` : `r:${t.route}:${t.ref || t.name || rd.rel.id}`);
+    const { key, master: m } = groupKeyOf(rd);
     const g = groups.get(key) ?? { master: m, routes: [] };
     g.routes.push(rd);
     groups.set(key, g);

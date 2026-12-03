@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { cleanSequence, parseOverpass } from '../parseNetwork';
 import { normalizeName } from '../../lib/text';
 import type { LngLat } from '../../network/types';
+import { transferLinks } from '../../network/ops';
 
 const line = (n: number, step = 0.01): LngLat[] => Array.from({ length: n }, (_, i) => [29 + i * step, 41] as LngLat);
 
@@ -73,8 +74,11 @@ describe('stops and platforms', () => {
   it('keeps a station mapped only as a platform', () => {
     expect(names('T1')).toEqual(['Beyazıt-Kapalıçarşı', 'Laleli-Üniversite', 'Aksaray']);
   });
-  it('joins same-place stations whose names differ only by mode words', () => {
-    expect(byRef('T1').stationIds[2]).toBe(byRef('M1A').stationIds[0]);
+  it('does not merge stations of different lines, but links them as a transfer', () => {
+    const t1 = byRef('T1').stationIds[2];
+    const m1 = byRef('M1A').stationIds[0];
+    expect(t1).not.toBe(m1);
+    expect(transferLinks(network).some((l) => (l.a === t1 && l.b === m1) || (l.a === m1 && l.b === t1))).toBe(true);
   });
   it('skips planned routes', () => {
     expect(Object.values(network.lines).some((l) => l.number === 'M12')).toBe(false);

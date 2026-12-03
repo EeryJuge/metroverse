@@ -380,27 +380,12 @@ export function mergeNetworks(base: Network, incoming: Network): { net: Network;
   const lines = { ...base.lines };
   const lineOrder = [...base.lineOrder];
   const remap = new Map<string, string>();
-  let shared = 0;
-  const existing = Object.values(base.stations).map((s) => ({ s, norm: normalizeName(s.name) }));
+  const shared = 0;
+  // Imported stations stay separate from existing ones (transfers are linked, not merged).
   for (const st of Object.values(incoming.stations)) {
-    const norm = normalizeName(st.name);
-    let best: Station | null = null;
-    let bestD = Infinity;
-    for (const e of existing) {
-      const d = haversine(e.s.coord, st.coord);
-      if (((norm && e.norm === norm && d < 600) || d < 60) && d < bestD) {
-        best = e.s;
-        bestD = d;
-      }
-    }
-    if (best) {
-      remap.set(st.id, best.id);
-      shared++;
-    } else {
-      const id = stations[st.id] ? uid('st') : st.id;
-      stations[id] = { ...st, id };
-      remap.set(st.id, id);
-    }
+    const id = stations[st.id] ? uid('st') : st.id;
+    stations[id] = { ...st, id };
+    remap.set(st.id, id);
   }
   let added = 0;
   for (const lid of incoming.lineOrder) {
@@ -435,4 +420,57 @@ export function mergeStations(net: Network, keepId: string, removeId: string): N
   stations[keepId] = { ...keep, osmRefs: keep.osmRefs || gone.osmRefs ? [...(keep.osmRefs ?? []), ...(gone.osmRefs ?? [])] : undefined };
   delete stations[removeId];
   return { ...net, lines, stations };
+}
+
+export interface TransferLink {
+  a: string;
+  b: string;
+  distanceM: number;
+}
+
+const TRANSFER_SAME_NAME_M = 600;
+const TRANSFER_ANY_NAME_M = 120;
+
+/**
+ * Walking transfers between stations of different lines: same name nearby, or practically
+ * next to each other. Stations stay separate; this only links them.
+ */
+export function transferLinks(net: Network): TransferLink[] {
+  const map = stationLineMap(net);
+  const list = Object.values(net.stations)
+    .filter((s) => map.has(s.id))
+    .map((s) => ({ s, norm: normalizeName(s.name), lines: new Set(map.get(s.id)) }));
+  const out: TransferLink[] = [];
+  for (let i = 0; i < list.length; i++) {
+    for (let j = i + 1; j < list.length; j++) {
+      const A = list[i];
+      const B = list[j];
+      // quick reject (~0.01° ≈ 1 km)
+      if (Math.abs(A.s.coord[1] - B.s.coord[1]) > 0.008 || Math.abs(A.s.coord[0] - B.s.coord[0]) > 0.011) continue;
+      if ([...A.lines].every((l) => B.lines.has(l)) && [...B.lines].every((l) => A.lines.has(l))) continue;
+      const d = haversine(A.s.coord, B.s.coord);
+      const same = A.norm && A.norm === B.norm;
+      if ((same && d < TRANSFER_SAME_NAME_M) || d < TRANSFER_ANY_NAME_M) out.push({ a: A.s.id, b: B.s.id, distanceM: d });
+    }
+  }
+  return out;
+}
+
+/** Interchange groups: stations joined by shared lines or transfer links, serving ≥2 lines. */
+export function interchangeGroups(net: Network, links = transferLinks(net)): string[][] {
+  const map = stationLineMap(net);
+  const parent = new Map<string, string>();
+  const find = (x: string): string => {
+    let r = x;
+    while (parent.get(r) && parent.get(r) !== r) r = parent.get(r)!;
+    parent.set(x, r);
+    return r;
+  };
+  for (const l of links) parent.set(find(l.a), find(l.b));
+  const groups = new Map<string, string[]>();
+  for (const id of map.keys()) {
+    const r = find(id);
+    groups.set(r, [...(groups.get(r) ?? []), id]);
+  }
+  return [...groups.values()].filter((g) => new Set(g.flatMap((id) => map.get(id) ?? [])).size >= 2);
 }

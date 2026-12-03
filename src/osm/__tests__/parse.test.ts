@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseOverpass, stitchWays, normalizeColor } from '../parseNetwork';
-import { stationLineMap } from '../../network/ops';
+import { transferLinks } from '../../network/ops';
 import { computeStats } from '../../network/stats';
 import { fixture } from './fixture';
 
@@ -14,15 +14,16 @@ describe('parseOverpass', () => {
     expect(lines[0].stationIds.map(nameOf)).toEqual(['Alpha', 'Central', 'Gamma', 'Delta']);
     // the branch keeps only its own part, from the junction station
     expect(lines[1].stationIds.map(nameOf)).toEqual(['Central', 'Branch End']);
-    expect(lines[2].stationIds.map(nameOf)).toEqual(['South', 'Central', 'North']);
+    expect(lines[2].stationIds.map(nameOf)).toEqual(['South', 'Central (M2)', 'North']);
   });
 
-  it('merges stops of different lines into one interchange station snapped to the station node', () => {
-    const map = stationLineMap(network);
-    const central = Object.values(network.stations).find((s) => s.name === 'Central')!;
-    expect(map.get(central.id)?.length).toBe(3);
-    expect(central.coord).toEqual([29.0101, 41.0003]);
-    expect(Object.keys(network.stations)).toHaveLength(7);
+  it('keeps stations of different lines separate and links them as a walking transfer', () => {
+    const centrals = Object.values(network.stations).filter((s) => s.name.startsWith('Central'));
+    expect(centrals).toHaveLength(2); // M1 (shared with its branch) and M2
+    const links = transferLinks(network);
+    expect(links).toHaveLength(1);
+    expect(links[0].distanceM).toBeLessThan(100);
+    expect(Object.keys(network.stations)).toHaveLength(8);
   });
 
   it('keeps colours and line names', () => {
@@ -47,7 +48,8 @@ describe('parseOverpass', () => {
   it('computes real statistics', () => {
     const s = computeStats(network);
     expect(s.lines).toBe(3);
-    expect(s.interchanges).toBe(1); // Central (M1, M1 B branch junction, M2)
+    expect(s.interchanges).toBe(1); // Central: M1 + M1 B at one station, M2 by a walking transfer
+    expect(s.transfers).toBe(1);
     expect(s.totalLengthM).toBeGreaterThan(5000);
     expect(s.totalLengthM).toBeLessThan(9000);
   });

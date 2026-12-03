@@ -23,7 +23,8 @@ with sync_playwright() as p:
     assert "1 interchanges" in status or "interchanges" in status
     inter = state(page, "(() => { const m = new Map(); for (const id of s.project.network.lineOrder) for (const sid of new Set(s.project.network.lines[id].stationIds)) m.set(sid, (m.get(sid)||0)+1); return [...m.entries()].filter(([,c])=>c>1).map(([id])=>s.project.network.stations[id].name); })()")
     print("interchanges:", inter)
-    assert inter == ["Şişli-Mecidiyeköy"]
+    assert inter == []  # lines keep separate stations
+    assert "1 interchanges" in status  # ...linked by a walking transfer
     # --- draw a new line with mouse; finish on an existing station (interchange)
     canvas = page.locator(".maplibregl-canvas")
     box = canvas.bounding_box()

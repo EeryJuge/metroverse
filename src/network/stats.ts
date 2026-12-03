@@ -1,4 +1,4 @@
-import { isLoop, lineLength, stationLineMap, terminalStationIds } from './ops';
+import { interchangeGroups, isLoop, lineLength, stationLineMap, terminalStationIds, transferLinks } from './ops';
 import type { Network } from './types';
 
 export interface LineStats {
@@ -14,6 +14,8 @@ export interface NetworkStats {
   /** Stations not used by any line. */
   unlinkedStations: number;
   interchanges: number;
+  /** Walking links between stations of different lines. */
+  transfers: number;
   terminals: number;
   totalLengthM: number;
   avgSpacingM: number | null;
@@ -42,21 +44,22 @@ export function computeStats(net: Network): NetworkStats {
       avgSpacingM: line.segments.length ? len / line.segments.length : null,
     });
   }
+  const links = transferLinks(net);
+  const groups = interchangeGroups(net, links);
   const pairs = new Set<string>();
-  let interchanges = 0;
-  for (const lines of map.values()) {
-    if (lines.length >= 2) {
-      interchanges++;
-      for (let i = 0; i < lines.length; i++)
-        for (let j = i + 1; j < lines.length; j++) pairs.add([lines[i], lines[j]].sort().join('|'));
-    }
+  for (const g of groups) {
+    const lines = [...new Set(g.flatMap((id) => map.get(id) ?? []))];
+    for (let i = 0; i < lines.length; i++)
+      for (let j = i + 1; j < lines.length; j++) pairs.add([lines[i], lines[j]].sort().join('|'));
   }
+  const interchanges = groups.length;
   const stationCount = Object.keys(net.stations).length;
   return {
     lines: net.lineOrder.length,
     stations: stationCount,
     unlinkedStations: stationCount - map.size,
     interchanges,
+    transfers: links.length,
     terminals: terminalStationIds(net).size,
     totalLengthM: totalLength,
     avgSpacingM: totalSegments ? totalLength / totalSegments : null,

@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { ArrowLeftRight, Crosshair, Move, Plus, Scissors, Spline, Trash2, Waypoints } from 'lucide-react';
 import { useEditor } from '../../store/editorStore';
-import { LINE_PALETTE, isLoop, lineLength, segmentCoords, stationLineMap, terminalStationIds } from '../../network/ops';
+import { LINE_PALETTE, isLoop, lineLength, segmentCoords, stationLineMap, terminalStationIds, transferLinks } from '../../network/ops';
 import { LINE_TYPES, STATION_TYPES, type Line, type LngLat, type Station } from '../../network/types';
 import { formatKm, haversine, polylineLength } from '../../lib/geo';
 import { fitNetwork, flyTo } from '../../map/mapRef';
@@ -48,6 +48,15 @@ function StationProps({ st }: { st: Station }) {
   const lineIds = useMemo(() => stationLineMap(net).get(st.id) ?? [], [net, st.id]);
   const terminal = useMemo(() => terminalStationIds(net).has(st.id), [net, st.id]);
   const lines = lineIds.map((id) => net.lines[id]);
+  const transfers = useMemo(() => {
+    const map = stationLineMap(net);
+    return transferLinks(net)
+      .filter((l) => l.a === st.id || l.b === st.id)
+      .map((l) => {
+        const other = net.stations[l.a === st.id ? l.b : l.a];
+        return { st: other, d: l.distanceM, lines: (map.get(other.id) ?? []).map((id) => net.lines[id]) };
+      });
+  }, [net, st.id]);
   const merge = useEditor((s) => s.mergeStations);
   const neighbours = useMemo(() => {
     const map = stationLineMap(net);
@@ -62,7 +71,7 @@ function StationProps({ st }: { st: Station }) {
             <LineBadge line={l} />
           </button>
         ))}
-        {lineIds.length > 1 && <Tag tone="ink">Interchange · {lineIds.length} lines</Tag>}
+        {(lineIds.length > 1 || transfers.length > 0) && <Tag tone="ink">Interchange</Tag>}
         {terminal && <Tag>Terminal</Tag>}
         {!lineIds.length && <Tag>Not on a line</Tag>}
       </div>
@@ -98,10 +107,17 @@ function StationProps({ st }: { st: Station }) {
         <textarea id="st-notes" className="field min-h-[80px] py-2.5" rows={3} value={st.notes ?? ''} onChange={(e) => update(st.id, { notes: e.target.value || undefined })} />
       </div>
 
-      {lineIds.length > 1 && (
+      {(lineIds.length > 1 || transfers.length > 0) && (
         <div className="rounded-xl bg-mist p-3 text-[14px]">
           <p className="font-semibold">Transfers</p>
-          <p className="mt-1 text-[#5b616b]">Same-station transfer between {lines.map((l) => l.number).join(', ')}.</p>
+          {lineIds.length > 1 && <p className="mt-1 text-[#5b616b]">Same platform area: {lines.map((l) => l.number).join(', ')}.</p>}
+          {transfers.map((t) => (
+            <button key={t.st.id} className="mt-1 flex min-h-[40px] w-full items-center gap-2 text-left" onClick={() => { select({ kind: 'station', id: t.st.id }); flyTo(t.st.coord); }}>
+              {t.lines.map((l) => <LineBadge key={l.id} line={l} size="sm" />)}
+              <span className="flex-1 truncate font-semibold">{t.st.name}</span>
+              <span className="text-[13px] text-[#5b616b]">{Math.round(t.d)} m walk</span>
+            </button>
+          ))}
         </div>
       )}
       {neighbours.length > 0 && (

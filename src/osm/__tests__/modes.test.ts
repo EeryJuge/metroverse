@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseOverpass } from '../parseNetwork';
 import { buildMetroQuery } from '../overpass';
-import { lineLength, mergeNetworks, stationLineMap } from '../../network/ops';
+import { lineLength, mergeNetworks, transferLinks } from '../../network/ops';
 import { haversine } from '../../lib/geo';
 
 let id = 1;
@@ -106,9 +106,11 @@ describe('multi-mode import', () => {
     expect(Object.values(network.lines).some((l) => l.number.startsWith('11ES'))).toBe(false);
   });
 
-  it('shares stations between rail and metro', () => {
-    const s0 = Object.values(network.stations).find((s) => s.name === 'S0')!;
-    expect(stationLineMap(network).get(s0.id)!.length).toBeGreaterThanOrEqual(3); // M4, M5, B1
+  it('links rail and metro stations with a transfer instead of merging them', () => {
+    const s0 = Object.values(network.stations).filter((s) => s.name === 'S0');
+    expect(s0.length).toBeGreaterThanOrEqual(2);
+    const ids = new Set(s0.map((s) => s.id));
+    expect(transferLinks(network).some((l) => ids.has(l.a) && ids.has(l.b))).toBe(true);
   });
 
   it('builds a query for the selected modes only', () => {
@@ -119,11 +121,11 @@ describe('multi-mode import', () => {
     expect(q).not.toContain('"route"="train"');
   });
 
-  it('merges a new import into an edited network, sharing stations by name', () => {
-    const tramOnly = parseOverpass({ elements: els.filter(() => true) }).network;
-    const r = mergeNetworks(network, tramOnly);
-    expect(r.sharedStations).toBe(Object.keys(tramOnly.stations).length);
-    expect(Object.keys(r.net.stations)).toHaveLength(Object.keys(network.stations).length);
+  it('adds a new import next to an edited network without merging stations', () => {
+    const again = parseOverpass({ elements: els }).network;
+    const r = mergeNetworks(network, again);
+    expect(r.sharedStations).toBe(0);
+    expect(Object.keys(r.net.stations)).toHaveLength(Object.keys(network.stations).length * 2);
     expect(r.net.lineOrder).toHaveLength(network.lineOrder.length * 2);
   });
 });

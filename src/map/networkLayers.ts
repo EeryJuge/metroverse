@@ -1,10 +1,10 @@
 import type { ExpressionSpecification, Map as MLMap, GeoJSONSource } from 'maplibre-gl';
 import type { FeatureCollection, LineString, Point } from 'geojson';
-import { segmentCoords, stationLineMap, terminalStationIds } from '../network/ops';
+import { segmentCoords, stationLineMap, terminalStationIds, transferLinks, type TransferLink } from '../network/ops';
 import type { LngLat, Network } from '../network/types';
 import { LABEL_FONT } from './styles';
 
-export const SRC = { segs: 'mv-segs', stations: 'mv-stations', original: 'mv-original', draft: 'mv-draft' } as const;
+export const SRC = { segs: 'mv-segs', stations: 'mv-stations', original: 'mv-original', draft: 'mv-draft', transfers: 'mv-transfers' } as const;
 export const STATION_LAYERS = ['mv-st-regular', 'mv-st-interchange', 'mv-st-orphan'];
 export const SEGMENT_LAYERS = ['mv-seg'];
 
@@ -46,8 +46,20 @@ export function segmentsGeoJSON(net: Network): FeatureCollection<LineString, Seg
   return { type: 'FeatureCollection', features };
 }
 
-export function stationsGeoJSON(net: Network): FeatureCollection<Point, StProps> {
+export function transfersGeoJSON(net: Network, links: TransferLink[]): FeatureCollection<LineString> {
+  return {
+    type: 'FeatureCollection',
+    features: links.map((l) => ({
+      type: 'Feature',
+      properties: {},
+      geometry: { type: 'LineString', coordinates: [net.stations[l.a].coord, net.stations[l.b].coord] },
+    })),
+  };
+}
+
+export function stationsGeoJSON(net: Network, links: TransferLink[] = transferLinks(net)): FeatureCollection<Point, StProps> {
   const map = stationLineMap(net);
+  const linked = new Set(links.flatMap((l) => [l.a, l.b]));
   const terminals = terminalStationIds(net);
   return {
     type: 'FeatureCollection',
@@ -55,7 +67,7 @@ export function stationsGeoJSON(net: Network): FeatureCollection<Point, StProps>
       const lines = map.get(st.id) ?? [];
       const kind: StProps['kind'] = !lines.length
         ? 'orphan'
-        : lines.length > 1
+        : lines.length > 1 || linked.has(st.id)
           ? 'interchange'
           : terminals.has(st.id)
             ? 'terminal'
@@ -141,6 +153,16 @@ export function addNetworkLayers(map: MLMap) {
     id: 'mv-draft', type: 'line', source: SRC.draft,
     layout: { 'line-cap': 'round' },
     paint: { 'line-color': '#14161a', 'line-width': 2.5, 'line-dasharray': [1.5, 1.5], 'line-opacity': 0.6 },
+  });
+  // Walking transfer between stations of different lines.
+  add({
+    id: 'mv-transfers', type: 'line', source: SRC.transfers,
+    layout: { 'line-cap': 'round' },
+    paint: {
+      'line-color': '#14161a',
+      'line-width': ['interpolate', ['linear'], ['zoom'], 10, 2, 14, 5, 17, 8],
+      'line-opacity': 0.85,
+    },
   });
   add({
     id: 'mv-st-orphan', type: 'circle', source: SRC.stations, filter: ['==', ['get', 'kind'], 'orphan'],
