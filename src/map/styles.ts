@@ -14,7 +14,13 @@ export interface BasemapDef {
 }
 
 const hidpi = typeof window !== 'undefined' && window.devicePixelRatio > 1.5 ? '@2x' : '';
-const carto = (name: string) => ['a', 'b', 'c', 'd'].map((s) => `https://${s}.basemaps.cartocdn.com/${name}/{z}/{x}/{y}${hidpi}.png`);
+/**
+ * CARTO basemaps need a free API key. This is a browser key meant to sit in tile URLs;
+ * restrict it to your site's domain in the CARTO dashboard. Override with VITE_CARTO_KEY.
+ */
+const CARTO_KEY = (import.meta.env.VITE_CARTO_KEY as string | undefined) || 'cb1_4kq9_2_31be11f40a473da5ffae003f';
+const carto = (name: string) =>
+  ['a', 'b', 'c', 'd'].map((s) => `https://${s}.basemaps.cartocdn.com/${name}/{z}/{x}/{y}${hidpi}.png?key=${encodeURIComponent(CARTO_KEY)}`);
 const OSM_ATTR = '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors';
 const CARTO_ATTR = `${OSM_ATTR} © <a href="https://carto.com/attributions" target="_blank" rel="noopener">CARTO</a>`;
 
