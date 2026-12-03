@@ -84,6 +84,26 @@ export class TrackGraph {
     return v < 0 ? null : { v, d };
   }
 
+  /** Shortest track distance from vertex `a` to every vertex (Infinity = unreachable). */
+  distancesFrom(a: number): Float64Array {
+    const dist = new Float64Array(this.pts.length).fill(Infinity);
+    dist[a] = 0;
+    const heap = new MinHeap();
+    heap.push(0, a);
+    while (heap.size) {
+      const [d, u] = heap.pop()!;
+      if (d > dist[u]) continue;
+      for (const { to, w } of this.adj[u]) {
+        const nd = d + w;
+        if (nd < dist[to]) {
+          dist[to] = nd;
+          heap.push(nd, to);
+        }
+      }
+    }
+    return dist;
+  }
+
   /** Dijkstra; returns vertex coordinates from a to b inclusive, or null if unreachable. */
   path(a: number, b: number, limit: number): LngLat[] | null {
     if (a === b) return [this.pts[a]];
@@ -172,7 +192,24 @@ export function routeBetweenStops(stops: LngLat[], graph: TrackGraph): { segVia:
     }
     const direct = haversine(stops[i], stops[i + 1]);
     // A track path much longer than the straight distance means a wrong turn (depot, other branch).
-    const p = graph.path(a.v, b.v, Math.max(direct * 4, direct + 3000));
+    const limit = Math.max(direct * 4, direct + 3000);
+    let p = graph.path(a.v, b.v, limit);
+    if (!p) {
+      // The nearest track point may sit on a disconnected piece (e.g. the other direction's
+      // track). Retry with the closest point that is actually reachable along the track.
+      const dist = graph.distancesFrom(a.v);
+      let best = -1;
+      let bestD = MAX_STOP_OFFSET;
+      for (let v = 0; v < graph.size; v++) {
+        if (!Number.isFinite(dist[v]) || dist[v] > limit) continue;
+        const dv = haversine(stops[i + 1], graph.pts[v]);
+        if (dv < bestD) { bestD = dv; best = v; }
+      }
+      if (best >= 0) {
+        p = graph.path(a.v, best, limit);
+        if (p) snapped[i + 1] = { v: best, d: bestD };
+      }
+    }
     if (!p || p.length < 2) {
       segVia.push([]);
       offTrack++;
@@ -181,4 +218,20 @@ export function routeBetweenStops(stops: LngLat[], graph: TrackGraph): { segVia:
     segVia.push(p);
   }
   return { segVia, offTrack };
+}
+
+/**
+ * Position of each point along the track, measured from one terminal (metres), or null when
+ * the points are not all on one connected track.
+ */
+export function alongTrack(points: LngLat[], graph: TrackGraph, maxOffset = MAX_STOP_OFFSET): { along: number[]; dist: Float64Array } | null {
+  if (graph.size < 2 || points.length < 2) return null;
+  const snapped = points.map((p) => graph.nearest(p));
+  if (snapped.some((s) => !s || s.d > maxOffset)) return null;
+  const d0 = graph.distancesFrom(snapped[0]!.v);
+  if (snapped.some((s) => !Number.isFinite(d0[s!.v]))) return null;
+  let far = 0;
+  snapped.forEach((s, i) => { if (d0[s!.v] > d0[snapped[far]!.v]) far = i; });
+  const dT = graph.distancesFrom(snapped[far]!.v);
+  return { along: snapped.map((s) => dT[s!.v]), dist: dT };
 }

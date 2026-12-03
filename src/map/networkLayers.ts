@@ -2,6 +2,7 @@ import type { ExpressionSpecification, Map as MLMap, GeoJSONSource } from 'mapli
 import type { FeatureCollection, LineString, Point } from 'geojson';
 import { segmentCoords, stationLineMap, terminalStationIds, transferLinks, type TransferLink } from '../network/ops';
 import type { LngLat, Network } from '../network/types';
+import { normalizeName } from '../lib/text';
 import { LABEL_FONT } from './styles';
 
 export const SRC = { segs: 'mv-segs', stations: 'mv-stations', original: 'mv-original', draft: 'mv-draft', transfers: 'mv-transfers' } as const;
@@ -9,7 +10,7 @@ export const STATION_LAYERS = ['mv-st-regular', 'mv-st-interchange', 'mv-st-orph
 export const SEGMENT_LAYERS = ['mv-seg'];
 
 type SegProps = { lineId: string; segIndex: number; color: string; slot: number; type: string };
-type StProps = { id: string; name: string; kind: 'regular' | 'interchange' | 'terminal' | 'orphan'; color: string; planned: number };
+type StProps = { id: string; name: string; label: string; kind: 'regular' | 'interchange' | 'terminal' | 'orphan'; color: string; planned: number };
 
 export function segmentsGeoJSON(net: Network): FeatureCollection<LineString, SegProps> {
   // Count how many lines run between each station pair so parallel lines can be offset side by side.
@@ -60,6 +61,14 @@ export function transfersGeoJSON(net: Network, links: TransferLink[]): FeatureCo
 export function stationsGeoJSON(net: Network, links: TransferLink[] = transferLinks(net)): FeatureCollection<Point, StProps> {
   const map = stationLineMap(net);
   const linked = new Set(links.flatMap((l) => [l.a, l.b]));
+  // Stations of different services at the same spot (e.g. M1A and M1B at Yenikapı) are labelled once.
+  const labelled: { norm: string; coord: [number, number] }[] = [];
+  const labelFor = (name: string, coord: [number, number]) => {
+    const norm = normalizeName(name);
+    if (norm && labelled.some((l) => l.norm === norm && Math.abs(l.coord[0] - coord[0]) < 0.002 && Math.abs(l.coord[1] - coord[1]) < 0.0015)) return '';
+    labelled.push({ norm, coord });
+    return name;
+  };
   const terminals = terminalStationIds(net);
   return {
     type: 'FeatureCollection',
@@ -79,6 +88,7 @@ export function stationsGeoJSON(net: Network, links: TransferLink[] = transferLi
         properties: {
           id: st.id,
           name: st.name,
+          label: labelFor(st.name, st.coord),
           kind,
           color: lines.length ? net.lines[lines[0]].color : '#8a8f98',
           planned: st.type === 'planned' ? 1 : 0,
@@ -209,7 +219,7 @@ export function addNetworkLayers(map: MLMap) {
   add({
     id: 'mv-labels', type: 'symbol', source: SRC.stations,
     layout: {
-      'text-field': ['get', 'name'],
+      'text-field': ['get', 'label'],
       'text-font': LABEL_FONT,
       'text-size': ['interpolate', ['linear'], ['zoom'], 10, ['case', ['==', ['get', 'kind'], 'interchange'], 12, 10.5], 15, 14],
       'text-variable-anchor': ['left', 'right', 'top', 'bottom'],

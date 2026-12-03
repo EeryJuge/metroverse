@@ -11,7 +11,7 @@
 import { haversine } from '../lib/geo';
 import { uid } from '../lib/id';
 import { LINE_PALETTE, buildSegments } from '../network/ops';
-import { TrackGraph, routeBetweenStops } from './trackGraph';
+import { TrackGraph, alongTrack, routeBetweenStops } from './trackGraph';
 import { normalizeName } from '../lib/text';
 export { normalizeName };
 import type { ImportWarning, Line, LineType, LngLat, Network, Station } from '../network/types';
@@ -54,7 +54,8 @@ interface StopRef { name: string; coord: LngLat; osm: string }
 
 interface Cluster { id: string; name: string; norm: string; coord: LngLat; osm: Set<string>; fromStationNode: boolean }
 
-export function parseOverpass(json: unknown, opts: { lineTypes?: Record<string, LineType> } = {}): ParseResult {
+export function parseOverpass(json: unknown, opts: { lineTypes?: Record<string, LineType>; debug?: string[] } = {}): ParseResult {
+  const dbg = (m: string) => opts.debug?.push(m);
   const els = ((json as { elements?: OsmEl[] })?.elements ?? []) as OsmEl[];
   const nodes = new Map<number, OsmNode>();
   const ways = new Map<number, OsmWay>();
@@ -80,13 +81,14 @@ export function parseOverpass(json: unknown, opts: { lineTypes?: Record<string, 
   // ---- 1. read every route: ordered stops + stitched track ----
   interface RouteData { rel: OsmRel; stops: StopRef[]; trackWays: LngLat[][] }
   const routeData: RouteData[] = [];
+  let notBuilt = 0;
   let unnamedStops = 0;
   for (const rel of routes) {
     // Walk stops AND platforms in member order. A station is often mapped as a stop node plus a
     // platform; sometimes only one of them is present (a missing stop must not drop the station).
     const stops: (StopRef & { isStop: boolean })[] = [];
     for (const m of rel.members) {
-      const isStop = /^stop/.test(m.role);
+      const isStop = /^(stop|terminal)/.test(m.role);
       if (!isStop && !/^platform/.test(m.role)) continue;
       let coord: LngLat | null = null;
       let tags: Record<string, string> | undefined;
@@ -123,10 +125,17 @@ export function parseOverpass(json: unknown, opts: { lineTypes?: Record<string, 
     }
     unnamedStops += stops.filter((x) => !x.name).length;
     const trackWays = rel.members
-      .filter((m) => m.type === 'way' && !/^(platform|stop)/.test(m.role))
+      .filter((m) => m.type === 'way' && !/^(platform|stop|terminal)/.test(m.role))
       .map((m) => ways.get(m.ref))
       .filter((w): w is OsmWay => !!w?.geometry?.length && w.tags?.railway !== 'platform' && w.tags?.public_transport !== 'platform')
       .map((w) => w.geometry!.map((p) => [p.lon, p.lat] as LngLat));
+    // Routes whose track is mostly proposed / under construction are not in service.
+    const wayTags = rel.members.filter((m) => m.type === 'way' && !m.role).map((m) => ways.get(m.ref)?.tags ?? {});
+    const unbuilt = wayTags.filter((t) => /^(proposed|construction|abandoned|disused|razed)$/.test(t.railway ?? t.highway ?? '')).length;
+    if (wayTags.length && unbuilt / wayTags.length > 0.5) {
+      notBuilt++;
+      continue;
+    }
     routeData.push({ rel, stops, trackWays });
   }
   if (unnamedStops) warnings.push({ level: 'warning', message: `${unnamedStops} stop(s) have no name in OSM. They were named "Unnamed station".` });
@@ -198,17 +207,20 @@ export function parseOverpass(json: unknown, opts: { lineTypes?: Record<string, 
       seen.add(ids[i]);
     }
     if (cut < ids.length) {
+      dbg(`twice: ${rd.rel.tags?.name} cut at ${cut}/${ids.length} (${clusters.find((c) => c.id === ids[cut])?.name})`);
       ids.length = cut;
       pos.length = cut;
       trimmedRoutes++;
     }
-    fixedJumps += cleanSequence(ids, pos);
     routeStationIds.set(rd.rel.id, ids);
     routeStopCoords.set(rd.rel.id, pos);
   }
-  if (fixedJumps) warnings.push({ level: 'warning', message: `${fixedJumps} stop(s) were out of order in OSM (they made long jumps) and were left out. Add them back with the Station tool if needed.` });
+  if (notBuilt) warnings.push({ level: 'info', message: `${notBuilt} route(s) run on proposed or under-construction track and were not imported.` });
+  const reportJumps = () => fixedJumps && warnings.push({ level: 'info', message: `${fixedJumps} stop(s) were out of order in OSM (they made long jumps) and were left out. Add them back with the Station tool if needed.` });
+  let addedFromNodes = 0;
+  let reordered = 0;
   if (skippedPlanned) warnings.push({ level: 'info', message: `${skippedPlanned} planned or under-construction route(s) were not imported.` });
-  if (trimmedRoutes) warnings.push({ level: 'info', message: `${trimmedRoutes} route(s) listed their stops twice (both directions); only one direction was used.` });
+  if (trimmedRoutes) warnings.push({ level: 'info', message: `${trimmedRoutes} route(s) repeat stops in OSM (both directions, or stops and platforms listed separately); each stop was used once.` });
   // Unnamed stations take the name of a station node right next to them. Positions stay on the
   // line's own stop, so stations of different lines keep their real, separate places.
   for (const c of clusters) {
@@ -220,6 +232,48 @@ export function parseOverpass(json: unknown, opts: { lineTypes?: Record<string, 
       c.osm.add(`node/${sn.id}`);
     }
   }
+
+  // Stops of every line, to recognise station points that belong to another line.
+  const stopsByGroup = new Map<string, StopRef[]>();
+  for (const rd of routeData) {
+    const k = groupKeyOf(rd).key;
+    stopsByGroup.set(k, [...(stopsByGroup.get(k) ?? []), ...rd.stops]);
+  }
+  const modeOk = (n: OsmNode, type: LineType) => {
+    const t = n.tags ?? {};
+    if (type === 'tram') return t.railway === 'tram_stop' || t.tram === 'yes';
+    if (type === 'metro' || type === 'light_rail') return (t.railway === 'station' && /subway|light_rail/.test(t.station ?? '')) || t.subway === 'yes' || t.light_rail === 'yes';
+    if (type === 'rail') return ((t.railway === 'station' || t.railway === 'halt') && !t.station) || t.train === 'yes';
+    return false;
+  };
+  /** Station points on this line's track, between its terminals, that the route relation lacks. */
+  const missingStopsOnTrack = (
+    pos: LngLat[], along: number[], dist: Float64Array, graph: TrackGraph, type: LineType, groupKey: string, groupNorms: Set<string>,
+  ) => {
+    const out: { name: string; coord: LngLat; osm: string; along: number }[] = [];
+    const known = new Set(groupNorms);
+    const lo = Math.min(...along) + 100;
+    const hi = Math.max(...along) - 100;
+    for (const sn of stationNodes) {
+      if (!modeOk(sn, type)) continue;
+      const norm = normalizeName(sn.tags?.name ?? '');
+      if (!norm || known.has(norm)) continue;
+      const c = coordOf(sn);
+      if (pos.some((p) => haversine(p, c) < 150) || out.some((o) => haversine(o.coord, c) < 150)) continue;
+      let otherLine = false;
+      for (const [k, stops] of stopsByGroup) {
+        if (k !== groupKey && stops.some((st) => haversine(st.coord, c) < 300 && normalizeName(st.name) === norm)) { otherLine = true; break; }
+      }
+      if (otherLine) continue;
+      const near = graph.nearest(c);
+      if (!near || near.d > 25) continue;
+      const a = dist[near.v];
+      if (!(a > lo && a < hi)) continue;
+      known.add(norm);
+      out.push({ name: sn.tags!.name, coord: c, osm: `node/${sn.id}`, along: a });
+    }
+    return out;
+  };
 
   // ---- 3. group routes into lines ----
   const groups = new Map<string, { master?: OsmRel; routes: RouteData[] }>();
@@ -243,8 +297,9 @@ export function parseOverpass(json: unknown, opts: { lineTypes?: Record<string, 
     const routeKind = g.routes[0].rel.tags?.route ?? 'subway';
     const type: LineType = opts.lineTypes?.[routeKind] ?? ROUTE_TO_TYPE[routeKind] ?? 'other';
     const network0 = g.routes[0].rel.tags?.network ?? '';
-    const baseName = type === 'brt' && network0
-      ? network0
+    const brtWord = g.routes.map((r) => /^(metrob\S*)/i.exec(r.rel.tags?.name ?? '')?.[1]).find(Boolean);
+    const baseName = type === 'brt' && (brtWord || network0)
+      ? (brtWord || network0)
       : cleanLineName(g.master?.tags?.name || g.routes[0].rel.tags?.name || '', ref);
     let color = normalizeColor(g.master?.tags?.colour || g.master?.tags?.color) ||
       normalizeColor(g.routes.map((r) => r.rel.tags?.colour || r.rel.tags?.color).find(Boolean));
@@ -256,6 +311,72 @@ export function parseOverpass(json: unknown, opts: { lineTypes?: Record<string, 
     usedColors.add(color);
 
     // Longest route first; others are kept only if they serve stations the kept ones don't (branches).
+    // One track graph per line from every variant's ways (better connectivity than any single relation).
+    const graph = new TrackGraph(g.routes.flatMap((r) => r.trackWays));
+    const groupKey = groupKeyOf(g.routes[0]).key;
+    const groupNorms = new Set(
+      g.routes.flatMap((r) => routeStationIds.get(r.rel.id)!.map((id) => clusters.find((c) => c.id === id)?.norm ?? '')),
+    );
+    for (const rd of g.routes) {
+      let ids = routeStationIds.get(rd.rel.id)!;
+      let pos = routeStopCoords.get(rd.rel.id)!;
+      const loop = ids.length > 3 && ids[0] === ids[ids.length - 1];
+      if (!loop && type !== 'brt' && ids.length >= 2) {
+        const own = new TrackGraph(rd.trackWays);
+        const at = alongTrack(pos, own);
+        if (at) {
+          // Station points on this route's own track that the relation forgot (e.g. a tram stop).
+          const extra = type === 'tram' || type === 'metro' || type === 'light_rail'
+            ? missingStopsOnTrack(pos, at.along, at.dist, own, type, groupKey, groupNorms)
+            : [];
+          addedFromNodes += extra.length;
+          if (extra.length) dbg(`added to ${rd.rel.tags?.name}: ${extra.map((e) => e.name).join(', ')}`);
+          let baseIds = ids.slice();
+          let basePos = pos.slice();
+          for (const e of extra) {
+            const c = clusterFor({ name: e.name, coord: e.coord, osm: e.osm }, groupKey);
+            // cheapest insertion into the relation's own order
+            let best = basePos.length;
+            let bestCost = Infinity;
+            for (let i = 0; i <= basePos.length; i++) {
+              const prev = basePos[i - 1];
+              const next = basePos[i];
+              const cost = (prev ? haversine(prev, e.coord) : 0) + (next ? haversine(e.coord, next) : 0) - (prev && next ? haversine(prev, next) : 0);
+              if (cost < bestCost) { bestCost = cost; best = i; }
+            }
+            baseIds.splice(best, 0, c.id);
+            basePos.splice(best, 0, e.coord);
+            ids = [...ids, c.id];
+            pos = [...pos, e.coord];
+            at.along.push(e.along);
+          }
+          // Track order fixes stops listed out of order — used only when it gives a shorter line.
+          const order = at.along.map((_, i) => i).sort((x, y) => at.along[x] - at.along[y]);
+          if (order.indexOf(0) > order.length / 2) order.reverse();
+          const trackIds = order.map((i) => ids[i]);
+          const trackPos = order.map((i) => pos[i]);
+          const pathLen = (p: LngLat[]) => p.slice(1).reduce((acc, q, i) => acc + haversine(p[i], q), 0);
+          if (pathLen(trackPos) < pathLen(basePos) * 0.9) {
+            baseIds = trackIds;
+            basePos = trackPos;
+            reordered++;
+          }
+          ids = baseIds;
+          pos = basePos;
+          for (let i = ids.length - 1; i > 0; i--) if (ids[i] === ids[i - 1]) { ids.splice(i, 1); pos.splice(i, 1); }
+        }
+      }
+      const before = ids.slice();
+      fixedJumps += cleanSequence(ids, pos);
+      // Circular routes (roundtrip=yes) end next to where they start: close the loop.
+      if (rd.rel.tags?.roundtrip === 'yes' && ids.length > 2 && ids[0] !== ids[ids.length - 1] && haversine(pos[0], pos[pos.length - 1]) < 1500) {
+        ids.push(ids[0]);
+        pos.push(pos[0]);
+      }
+      if (before.length !== ids.length) dbg(`jump removed in ${rd.rel.tags?.name}: ${before.filter((x) => !ids.includes(x)).map((x) => clusters.find((c) => c.id === x)?.name).join(', ')}`);
+      routeStationIds.set(rd.rel.id, ids);
+      routeStopCoords.set(rd.rel.id, pos);
+    }
     const sorted = [...g.routes].sort(
       (a, b) => (routeStationIds.get(b.rel.id)!.length - routeStationIds.get(a.rel.id)!.length) || b.trackWays.length - a.trackWays.length,
     );
@@ -265,7 +386,7 @@ export function parseOverpass(json: unknown, opts: { lineTypes?: Record<string, 
       let ids = routeStationIds.get(rd.rel.id)!;
       let pos = routeStopCoords.get(rd.rel.id)!;
       if (ids.length < 2) {
-        warnings.push({ level: 'warning', message: `Route "${rd.rel.tags?.name || rd.rel.id}" has fewer than 2 stops in OSM and was skipped.` });
+        warnings.push({ level: 'info', message: `Route "${rd.rel.tags?.name || rd.rel.id}" has fewer than 2 stops in OSM and was skipped.` });
         continue;
       }
       if (ids.every((id) => covered.has(id))) continue;
@@ -282,8 +403,6 @@ export function parseOverpass(json: unknown, opts: { lineTypes?: Record<string, 
       chosen.push({ rd, ids, pos });
       ids.forEach((id) => covered.add(id));
     }
-    // One track graph per line from every variant's ways (better connectivity than any single relation).
-    const graph = new TrackGraph(g.routes.flatMap((r) => r.trackWays));
     chosen.forEach(({ rd, ids, pos }, vi) => {
       const lineId = uid('ln');
       const { segVia, offTrack } = routeBetweenStops(pos, graph);
@@ -300,6 +419,9 @@ export function parseOverpass(json: unknown, opts: { lineTypes?: Record<string, 
     });
   }
 
+  reportJumps();
+  if (reordered) warnings.push({ level: 'info', message: `${reordered} route(s) listed stops out of order in OSM; they were put back in track order.` });
+  if (addedFromNodes) warnings.push({ level: 'info', message: `${addedFromNodes} stop(s) missing from OSM routes were added from station points on the track.` });
   lineEntries.sort((a, b) => a.sortKey.localeCompare(b.sortKey, undefined, { numeric: true }));
   const usedStations = new Set<string>();
   for (const { line } of lineEntries) {
