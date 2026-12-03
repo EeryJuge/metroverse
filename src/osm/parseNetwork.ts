@@ -66,7 +66,7 @@ export function parseOverpass(json: unknown, opts: { lineTypes?: Record<string, 
     else if (e.type === 'relation') rels.set(e.id, e);
   }
   const warnings: ImportWarning[] = [];
-  const routes = [...rels.values()].filter((r) => r.tags?.type === 'route');
+  const routes = [...rels.values()].filter((r) => r.tags?.type === 'route' && (r.tags.route !== 'bus' || isBrt(r.tags)));
   const masters = [...rels.values()].filter((r) => r.tags?.type === 'route_master');
   const routeToMaster = new Map<number, OsmRel>();
   for (const m of masters) for (const mem of m.members) if (mem.type === 'relation') routeToMaster.set(mem.ref, m);
@@ -280,6 +280,11 @@ export function parseOverpass(json: unknown, opts: { lineTypes?: Record<string, 
     });
   }
   return { network, warnings };
+}
+
+/** Bus routes count only when tagged as rapid transit, not when a stop name merely mentions it. */
+export function isBrt(t: Record<string, string>): boolean {
+  return /metrob|brt|rapid transit|transmilenio/i.test(t.network ?? '') || /rapid|brt/i.test(t.bus ?? '') || /^\s*metrob/i.test(t.name ?? '');
 }
 
 const ROUTE_TO_TYPE: Record<string, LineType> = {

@@ -67,6 +67,11 @@ const bw = way([[28.89, 41.05], [28.9, 41.05], [28.91, 41.05], [28.92, 41.05], [
 rel({ type: 'route', route: 'bus', ref: '34', network: 'Metrobüs', name: '34: MB0 => MB3' }, [...b.map((s) => ['node', s, 'platform'] as [string, number, string]), ['way', bw, '']]);
 rel({ type: 'route', route: 'bus', ref: '34BZ', network: 'Metrobüs', name: '34BZ' }, [['node', bExtra, 'platform'], ['node', b[0], 'platform'], ['node', b[1], 'platform'], ['way', bw, '']]);
 
+// An ordinary feeder bus that ends at a Metrobüs stop must NOT be imported as BRT.
+const f1 = node(28.95, 41.07, { name: 'Feeder A' });
+const f2 = node(28.96, 41.07, { name: 'Feeder B' });
+rel({ type: 'route', route: 'bus', ref: '11ES', network: 'İETT', name: '11ES: Esatpaşa - Altunizade Metrobüs' }, [['node', f1, 'platform'], ['node', f2, 'platform']]);
+
 const { network, warnings } = parseOverpass({ elements: els });
 const byNum = (n: string) => Object.values(network.lines).find((l) => l.number === n)!;
 
@@ -98,6 +103,7 @@ describe('multi-mode import', () => {
     const mb = Object.values(network.lines).filter((l) => l.type === 'brt');
     expect(mb.map((l) => l.name)).toEqual(['Metrobüs', 'Metrobüs (branch 2)']);
     expect(mb[0].stationIds).toHaveLength(4);
+    expect(Object.values(network.lines).some((l) => l.number.startsWith('11ES'))).toBe(false);
   });
 
   it('shares stations between rail and metro', () => {
@@ -109,6 +115,7 @@ describe('multi-mode import', () => {
     const q = buildMetroQuery([28, 40, 30, 42], ['tram', 'brt']);
     expect(q).toContain('^(tram)$');
     expect(q).toContain('metrob');
+    expect(q).toContain('"name"~"^metrob"');
     expect(q).not.toContain('"route"="train"');
   });
 

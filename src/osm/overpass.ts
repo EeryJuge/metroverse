@@ -33,7 +33,8 @@ export function buildMetroQuery(bbox: [number, number, number, number], kinds: R
   }
   if (kinds.includes('brt')) {
     parts.push(`relation["type"="route"]["route"="bus"]["network"~"metrob|brt|rapid transit|transmilenio|metrobus",i](${b});`);
-    parts.push(`relation["type"="route"]["route"="bus"]["name"~"metrob",i](${b});`);
+    // Only names that START with "Metrobüs": ordinary buses often end at a "… Metrobüs" stop.
+    parts.push(`relation["type"="route"]["route"="bus"]["name"~"^metrob",i](${b});`);
     parts.push(`relation["type"="route"]["route"="bus"]["bus"~"rapid|brt",i](${b});`);
   }
   return `[out:json][timeout:180];
