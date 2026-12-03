@@ -415,3 +415,24 @@ export function mergeNetworks(base: Network, incoming: Network): { net: Network;
   }
   return { net: { stations, lines, lineOrder }, addedLines: added, sharedStations: shared };
 }
+
+/**
+ * Merge station `removeId` into `keepId`: every line that used it now uses `keepId`
+ * (turning them into one interchange). Track geometry of the touched segments is kept.
+ */
+export function mergeStations(net: Network, keepId: string, removeId: string): Network {
+  if (keepId === removeId || !net.stations[keepId] || !net.stations[removeId]) return net;
+  const lines = { ...net.lines };
+  for (const line of Object.values(net.lines)) {
+    if (!line.stationIds.includes(removeId)) continue;
+    const ids = collapse(line.stationIds.map((x) => (x === removeId ? keepId : x)));
+    const old = line.segments.map((sg) => ({ ...sg, from: sg.from === removeId ? keepId : sg.from, to: sg.to === removeId ? keepId : sg.to }));
+    lines[line.id] = { ...line, stationIds: ids, segments: buildSegments(ids, old) };
+  }
+  const stations = { ...net.stations };
+  const keep = stations[keepId];
+  const gone = stations[removeId];
+  stations[keepId] = { ...keep, osmRefs: keep.osmRefs || gone.osmRefs ? [...(keep.osmRefs ?? []), ...(gone.osmRefs ?? [])] : undefined };
+  delete stations[removeId];
+  return { ...net, lines, stations };
+}

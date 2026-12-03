@@ -12,7 +12,8 @@ describe('parseOverpass', () => {
   it('builds one line per route_master plus real branches, ignoring reverse directions', () => {
     expect(lines.map((l) => l.number)).toEqual(['M1', 'M1 B', 'M2']);
     expect(lines[0].stationIds.map(nameOf)).toEqual(['Alpha', 'Central', 'Gamma', 'Delta']);
-    expect(lines[1].stationIds.map(nameOf)).toEqual(['Alpha', 'Central', 'Branch End']);
+    // the branch keeps only its own part, from the junction station
+    expect(lines[1].stationIds.map(nameOf)).toEqual(['Central', 'Branch End']);
     expect(lines[2].stationIds.map(nameOf)).toEqual(['South', 'Central', 'North']);
   });
 
@@ -46,7 +47,7 @@ describe('parseOverpass', () => {
   it('computes real statistics', () => {
     const s = computeStats(network);
     expect(s.lines).toBe(3);
-    expect(s.interchanges).toBe(2); // Central (3 lines) and Alpha (M1 + M1 B)
+    expect(s.interchanges).toBe(1); // Central (M1, M1 B branch junction, M2)
     expect(s.totalLengthM).toBeGreaterThan(5000);
     expect(s.totalLengthM).toBeLessThan(9000);
   });

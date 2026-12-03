@@ -66,3 +66,17 @@ describe('network ops', () => {
     expect(r.segments[0].via).toEqual([[0.008, 0], [0.002, 0]]);
   });
 });
+
+describe('mergeStations', () => {
+  it('turns two nearby stations of different lines into one interchange', () => {
+    const a = build([[0, 0], [0.01, 0]]);
+    let net = a.net;
+    const r1 = ops.addStation(net, [0.0101, 0.0001]);
+    const r2 = ops.addStation(r1.net, [0.02, 0.01]);
+    const l2 = ops.createLine(r2.net, { stationIds: [r1.id, r2.id] });
+    net = ops.mergeStations(l2.net, a.ids[1], r1.id);
+    expect(net.stations[r1.id]).toBeUndefined();
+    expect(net.lines[l2.id].stationIds).toEqual([a.ids[1], r2.id]);
+    expect(ops.stationLineMap(net).get(a.ids[1])).toHaveLength(2);
+  });
+});

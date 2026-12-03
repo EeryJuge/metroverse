@@ -27,7 +27,7 @@ export interface ParseResult {
   warnings: ImportWarning[];
 }
 
-const SAME_NAME_RADIUS = 600; // m — stops with the same name closer than this are one station
+const SAME_NAME_RADIUS = 900; // m — stops with the same name closer than this are one station
 const ANY_NAME_RADIUS = 60; // m — stops this close are one station whatever their names
 const STATION_NODE_RADIUS = 700; // m
 const GAP_TOLERANCE = 40; // m
@@ -66,7 +66,10 @@ export function parseOverpass(json: unknown, opts: { lineTypes?: Record<string, 
     else if (e.type === 'relation') rels.set(e.id, e);
   }
   const warnings: ImportWarning[] = [];
-  const routes = [...rels.values()].filter((r) => r.tags?.type === 'route' && (r.tags.route !== 'bus' || isBrt(r.tags)));
+  const routes = [...rels.values()].filter(
+    (r) => r.tags?.type === 'route' && (r.tags.route !== 'bus' || isBrt(r.tags)) && !isNotInService(r.tags),
+  );
+  const skippedPlanned = [...rels.values()].filter((r) => r.tags?.type === 'route' && isNotInService(r.tags)).length;
   const masters = [...rels.values()].filter((r) => r.tags?.type === 'route_master');
   const routeToMaster = new Map<number, OsmRel>();
   for (const m of masters) for (const mem of m.members) if (mem.type === 'relation') routeToMaster.set(mem.ref, m);
@@ -80,11 +83,12 @@ export function parseOverpass(json: unknown, opts: { lineTypes?: Record<string, 
   const routeData: RouteData[] = [];
   let unnamedStops = 0;
   for (const rel of routes) {
-    const stopMembers = rel.members.filter((m) => /^stop/.test(m.role) && m.type === 'node');
-    const platformMembers = rel.members.filter((m) => /^platform/.test(m.role));
-    const useMembers = stopMembers.length >= 2 ? stopMembers : platformMembers;
-    const stops: StopRef[] = [];
-    for (const m of useMembers) {
+    // Walk stops AND platforms in member order. A station is often mapped as a stop node plus a
+    // platform; sometimes only one of them is present (a missing stop must not drop the station).
+    const stops: (StopRef & { isStop: boolean })[] = [];
+    for (const m of rel.members) {
+      const isStop = /^stop/.test(m.role);
+      if (!isStop && !/^platform/.test(m.role)) continue;
       let coord: LngLat | null = null;
       let tags: Record<string, string> | undefined;
       if (m.type === 'node') {
@@ -94,19 +98,31 @@ export function parseOverpass(json: unknown, opts: { lineTypes?: Record<string, 
         const w = ways.get(m.ref);
         if (w?.geometry?.length) {
           const g = w.geometry;
-          coord = [g.reduce((s, p) => s + p.lon, 0) / g.length, g.reduce((s, p) => s + p.lat, 0) / g.length];
+          coord = [g.reduce((acc, p) => acc + p.lon, 0) / g.length, g.reduce((acc, p) => acc + p.lat, 0) / g.length];
           tags = w.tags;
         }
       }
       if (!coord) continue;
       let name = tags?.name ?? '';
       if (!name) {
-        const near = stationNodes.find((s) => haversine(coordOf(s), coord!) < 250 && s.tags?.name);
+        const near = stationNodes.find((sn) => haversine(coordOf(sn), coord!) < 250);
         name = near?.tags?.name ?? '';
       }
-      if (!name) unnamedStops++;
-      stops.push({ name, coord, osm: `${m.type}/${m.ref}` });
+      const last = stops[stops.length - 1];
+      if (last) {
+        const d = haversine(last.coord, coord);
+        const same = name && last.name && normalizeName(name) === normalizeName(last.name);
+        if ((same && d < 400) || (d < 120 && (!name || !last.name || same))) {
+          // Same station: prefer the stop node's position (it sits on the track) and any name.
+          if (isStop && !last.isStop) { last.coord = coord; last.isStop = true; }
+          if (!last.name && name) last.name = name;
+          last.osm += `,${m.type}/${m.ref}`;
+          continue;
+        }
+      }
+      stops.push({ name, coord, osm: `${m.type}/${m.ref}`, isStop });
     }
+    unnamedStops += stops.filter((x) => !x.name).length;
     const trackWays = rel.members
       .filter((m) => m.type === 'way' && !/^(platform|stop)/.test(m.role))
       .map((m) => ways.get(m.ref))
@@ -140,12 +156,19 @@ export function parseOverpass(json: unknown, opts: { lineTypes?: Record<string, 
     return c;
   };
   const routeStationIds = new Map<number, string[]>();
+  /** Original stop positions (on the track) aligned with routeStationIds; used for routing. */
+  const routeStopCoords = new Map<number, LngLat[]>();
   let trimmedRoutes = 0;
+  let fixedJumps = 0;
   for (const rd of routeData) {
     const ids: string[] = [];
-    for (const s of rd.stops) {
-      const c = clusterFor(s);
-      if (ids[ids.length - 1] !== c.id) ids.push(c.id);
+    const pos: LngLat[] = [];
+    for (const st of rd.stops) {
+      const c = clusterFor(st);
+      if (ids[ids.length - 1] !== c.id) {
+        ids.push(c.id);
+        pos.push(st.coord);
+      }
     }
     // Some relations list the stops of both directions (A…Z…A). Keep the first pass only,
     // unless the repeat is the first stop closing a real loop.
@@ -161,10 +184,15 @@ export function parseOverpass(json: unknown, opts: { lineTypes?: Record<string, 
     }
     if (cut < ids.length) {
       ids.length = cut;
+      pos.length = cut;
       trimmedRoutes++;
     }
+    fixedJumps += cleanSequence(ids, pos);
     routeStationIds.set(rd.rel.id, ids);
+    routeStopCoords.set(rd.rel.id, pos);
   }
+  if (fixedJumps) warnings.push({ level: 'warning', message: `${fixedJumps} stop(s) were out of order in OSM (they made long jumps) and were left out. Add them back with the Station tool if needed.` });
+  if (skippedPlanned) warnings.push({ level: 'info', message: `${skippedPlanned} planned or under-construction route(s) were not imported.` });
   if (trimmedRoutes) warnings.push({ level: 'info', message: `${trimmedRoutes} route(s) listed their stops twice (both directions); only one direction was used.` });
   // Snap clusters to proper station nodes (better names and positions).
   for (const c of clusters) {
@@ -228,24 +256,33 @@ export function parseOverpass(json: unknown, opts: { lineTypes?: Record<string, 
       (a, b) => (routeStationIds.get(b.rel.id)!.length - routeStationIds.get(a.rel.id)!.length) || b.trackWays.length - a.trackWays.length,
     );
     const covered = new Set<string>();
-    const chosen: RouteData[] = [];
+    const chosen: { rd: RouteData; ids: string[]; pos: LngLat[] }[] = [];
     for (const rd of sorted) {
-      const ids = routeStationIds.get(rd.rel.id)!;
+      let ids = routeStationIds.get(rd.rel.id)!;
+      let pos = routeStopCoords.get(rd.rel.id)!;
       if (ids.length < 2) {
         warnings.push({ level: 'warning', message: `Route "${rd.rel.tags?.name || rd.rel.id}" has fewer than 2 stops in OSM and was skipped.` });
         continue;
       }
       if (ids.every((id) => covered.has(id))) continue;
-      chosen.push(rd);
+      if (chosen.length) {
+        // A branch keeps only the part that leaves the main line, plus the junction station,
+        // so it isn't drawn again alongside the shared section.
+        const fresh = ids.map((id, i) => (covered.has(id) ? -1 : i)).filter((i) => i >= 0);
+        const lo = Math.max(0, fresh[0] - 1);
+        const hi = Math.min(ids.length - 1, fresh[fresh.length - 1] + 1);
+        ids = ids.slice(lo, hi + 1);
+        pos = pos.slice(lo, hi + 1);
+        if (ids.length < 2) continue;
+      }
+      chosen.push({ rd, ids, pos });
       ids.forEach((id) => covered.add(id));
     }
     // One track graph per line from every variant's ways (better connectivity than any single relation).
     const graph = new TrackGraph(g.routes.flatMap((r) => r.trackWays));
-    const clusterById = new Map(clusters.map((c) => [c.id, c]));
-    chosen.forEach((rd, vi) => {
-      const ids = routeStationIds.get(rd.rel.id)!;
+    chosen.forEach(({ rd, ids, pos }, vi) => {
       const lineId = uid('ln');
-      const { segVia, offTrack } = routeBetweenStops(ids.map((id) => clusterById.get(id)!.coord), graph);
+      const { segVia, offTrack } = routeBetweenStops(pos, graph);
       const segments = buildSegments(ids, []).map((s, i) => ({ ...s, via: segVia[i] ?? [] }));
       const number = (ref || baseName.slice(0, 4) || `L${lineEntries.length + 1}`) + (vi ? ` ${String.fromCharCode(65 + vi)}` : '');
       const name = (baseName || ref || 'Line') + (vi ? ` (branch ${vi + 1})` : '');
@@ -280,6 +317,67 @@ export function parseOverpass(json: unknown, opts: { lineTypes?: Record<string, 
     });
   }
   return { network, warnings };
+}
+
+/** Routes that are drawn in OSM but not running yet (or anymore). */
+function isNotInService(t: Record<string, string>): boolean {
+  return (
+    /^(proposed|planned|construction|disused|abandoned)$/i.test(t.state ?? '') ||
+    'construction' in t || 'proposed' in t ||
+    /\b(planned|proposed|under construction|inşaat|yapım aşamasında|planlanan)\b/i.test(t.name ?? '')
+  );
+}
+
+/**
+ * Remove stops that make the line jump far away and come back (mis-ordered members),
+ * and loops whose closing segment is a long jump. Returns how many stops were removed.
+ */
+export function cleanSequence(ids: string[], pos: LngLat[]): number {
+  let removed = 0;
+  const gaps = () => pos.slice(1).map((p, i) => haversine(pos[i], p));
+  const median = () => {
+    const g = gaps().sort((a, b) => a - b);
+    return g.length ? g[Math.floor(g.length / 2)] : 0;
+  };
+  // A loop that closes with a long jump is a mistake: open it.
+  if (ids.length > 3 && ids[0] === ids[ids.length - 1]) {
+    const close = haversine(pos[pos.length - 2], pos[0]);
+    if (close > Math.max(3 * median(), 2500)) {
+      ids.pop();
+      pos.pop();
+      removed++;
+    }
+  }
+  // A stop far away from both neighbours, while the neighbours are close to each other.
+  for (let changed = true; changed && ids.length > 2; ) {
+    changed = false;
+    const med = median();
+    for (let i = 1; i < ids.length - 1; i++) {
+      const ax = haversine(pos[i - 1], pos[i]);
+      const xc = haversine(pos[i], pos[i + 1]);
+      const ac = haversine(pos[i - 1], pos[i + 1]);
+      if (ax + xc > 3 * ac + 1500 && Math.min(ax, xc) > Math.max(4 * med, 2000)) {
+        ids.splice(i, 1);
+        pos.splice(i, 1);
+        removed++;
+        changed = true;
+        break;
+      }
+    }
+  }
+  // An end stop far beyond the rest of the line.
+  for (const end of [0, -1]) {
+    if (ids.length < 4) break;
+    const med = median();
+    const d = end === 0 ? haversine(pos[0], pos[1]) : haversine(pos[pos.length - 2], pos[pos.length - 1]);
+    if (d > Math.max(6 * med, 5000)) {
+      if (end === 0) { ids.shift(); pos.shift(); } else { ids.pop(); pos.pop(); }
+      removed++;
+    }
+  }
+  // Removing stops can leave the same station twice in a row.
+  for (let i = ids.length - 1; i > 0; i--) if (ids[i] === ids[i - 1]) { ids.splice(i, 1); pos.splice(i, 1); }
+  return removed;
 }
 
 /** Bus routes count only when tagged as rapid transit, not when a stop name merely mentions it. */

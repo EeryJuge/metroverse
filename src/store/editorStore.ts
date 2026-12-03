@@ -86,6 +86,7 @@ interface EditorState {
   updateStation: (id: string, patch: Partial<Omit<Station, 'id'>>) => void;
   updateLine: (id: string, patch: Partial<Omit<Line, 'id' | 'segments' | 'stationIds'>>) => void;
   deleteStation: (id: string) => void;
+  mergeStations: (keepId: string, removeId: string) => void;
   deleteLine: (id: string, removeOrphans: boolean) => void;
   removeSegment: (lineId: string, index: number) => void;
   reverseLine: (id: string) => void;
@@ -294,6 +295,10 @@ export const useEditor = create<EditorState>((set, get) => {
     deleteStation: (id) => {
       get().commit((n) => ops.deleteStation(n, id));
       sanitizeSelection();
+    },
+    mergeStations: (keepId, removeId) => {
+      get().commit((n) => ops.mergeStations(n, keepId, removeId));
+      set({ selection: { kind: 'station', id: keepId } });
     },
     deleteLine: (id, removeOrphans) => {
       get().commit((n) => ops.deleteLine(n, id, removeOrphans));

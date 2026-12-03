@@ -48,7 +48,11 @@ function StationProps({ st }: { st: Station }) {
   const lineIds = useMemo(() => stationLineMap(net).get(st.id) ?? [], [net, st.id]);
   const terminal = useMemo(() => terminalStationIds(net).has(st.id), [net, st.id]);
   const lines = lineIds.map((id) => net.lines[id]);
-  const neighbours = useMemo(() => nearestNeighbours(net.stations, st), [net.stations, st]);
+  const merge = useEditor((s) => s.mergeStations);
+  const neighbours = useMemo(() => {
+    const map = stationLineMap(net);
+    return nearestNeighbours(net.stations, st).map((n) => ({ ...n, lines: (map.get(n.id) ?? []).map((id) => net.lines[id]) }));
+  }, [net, st]);
 
   return (
     <div className="space-y-4">
@@ -101,8 +105,24 @@ function StationProps({ st }: { st: Station }) {
         </div>
       )}
       {neighbours.length > 0 && (
-        <div className="text-[13px] text-[#5b616b]">
-          Nearest: {neighbours.map((n) => `${n.name} (${formatKm(n.d)})`).join(' · ')}
+        <div>
+          <span className="label">Nearby stations · merge to make one interchange</span>
+          <ul className="space-y-1">
+            {neighbours.map((n) => (
+              <li key={n.id} className="flex items-center gap-2 rounded-xl bg-mist py-1 pl-3 pr-1">
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[14px] font-semibold">{n.name}</span>
+                  <span className="flex items-center gap-1 text-[12px] text-[#5b616b]">
+                    {formatKm(n.d)} {n.lines.map((l) => <LineBadge key={l.id} line={l} size="sm" />)}
+                  </span>
+                </span>
+                <button className="btn-ghost min-h-[40px] px-3 text-[13px]" onClick={() => { select({ kind: 'station', id: n.id }); flyTo(n.coord); }}>Show</button>
+                <button className="btn-primary min-h-[40px] px-3 text-[13px]" onClick={async () => {
+                  if (await ask({ title: `Merge ${n.name} into ${st.name}?`, body: `Lines at ${n.name} will stop at ${st.name} instead, making one interchange. You can undo this.`, confirmLabel: 'Merge' })) merge(st.id, n.id);
+                }}>Merge</button>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
 
@@ -121,9 +141,10 @@ function StationProps({ st }: { st: Station }) {
 function nearestNeighbours(stations: Record<string, Station>, st: Station) {
   return Object.values(stations)
     .filter((s) => s.id !== st.id)
-    .map((s) => ({ name: s.name, d: haversine(s.coord, st.coord) }))
+    .map((s) => ({ id: s.id, name: s.name, coord: s.coord, d: haversine(s.coord, st.coord) }))
+    .filter((n) => n.d < 1500)
     .sort((a, b) => a.d - b.d)
-    .slice(0, 2);
+    .slice(0, 3);
 }
 
 // ---------------------------------------------------------------- line
