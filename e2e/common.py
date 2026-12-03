@@ -8,7 +8,7 @@ NOMINATIM = open(os.path.join(HERE, "nominatim.json"), "rb").read()
 SHOTS = os.path.join(HERE, "shots"); os.makedirs(SHOTS, exist_ok=True)
 
 def mock(ctx, overpass_status=200):
-    ctx.route("**/*.basemaps.cartocdn.com/**", lambda r: r.fulfill(status=200, body=TILE, content_type="image/png"))
+    ctx.route("**/*basemaps.cartocdn.com/**", lambda r: r.fulfill(status=200, body=TILE, content_type="image/png"))
     ctx.route("https://tile.openstreetmap.org/**", lambda r: r.fulfill(status=200, body=TILE, content_type="image/png"))
     def ov(r):
         time.sleep(0.6)

@@ -25,7 +25,7 @@ export async function importMetroNetwork(
   onProgress: (p: ImportProgress) => void,
   signal?: AbortSignal,
 ): Promise<ImportOutcome> {
-  onProgress({ stage: 'query', message: 'Asking OpenStreetMap (Overpass API) for metro routes…' });
+  onProgress({ stage: 'query', message: 'Asking OpenStreetMap (Overpass API) for transit routes…' });
   const query = buildMetroQuery(bbox, kinds);
   let endpointHost = '';
   const json = await runOverpass(

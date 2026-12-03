@@ -5,6 +5,7 @@
  */
 import { haversine, projectOnPolyline } from '../lib/geo';
 import { uid } from '../lib/id';
+import { normalizeName } from '../lib/text';
 import type { Line, LngLat, Network, Segment, Station } from './types';
 
 export const LINE_PALETTE = [
@@ -368,4 +369,49 @@ export function nearestStation(net: Network, p: LngLat, maxMeters: number): Stat
     }
   }
   return best;
+}
+
+/**
+ * Add another network (e.g. a fresh OSM import of trams) to this one.
+ * Stations with the same name nearby (or practically at the same spot) become one shared station.
+ */
+export function mergeNetworks(base: Network, incoming: Network): { net: Network; addedLines: number; sharedStations: number } {
+  const stations = { ...base.stations };
+  const lines = { ...base.lines };
+  const lineOrder = [...base.lineOrder];
+  const remap = new Map<string, string>();
+  let shared = 0;
+  const existing = Object.values(base.stations).map((s) => ({ s, norm: normalizeName(s.name) }));
+  for (const st of Object.values(incoming.stations)) {
+    const norm = normalizeName(st.name);
+    let best: Station | null = null;
+    let bestD = Infinity;
+    for (const e of existing) {
+      const d = haversine(e.s.coord, st.coord);
+      if (((norm && e.norm === norm && d < 600) || d < 60) && d < bestD) {
+        best = e.s;
+        bestD = d;
+      }
+    }
+    if (best) {
+      remap.set(st.id, best.id);
+      shared++;
+    } else {
+      const id = stations[st.id] ? uid('st') : st.id;
+      stations[id] = { ...st, id };
+      remap.set(st.id, id);
+    }
+  }
+  let added = 0;
+  for (const lid of incoming.lineOrder) {
+    const l = incoming.lines[lid];
+    if (!l) continue;
+    const ids = collapse(l.stationIds.map((x) => remap.get(x) ?? x));
+    const oldSegs = l.segments.map((sg) => ({ ...sg, from: remap.get(sg.from) ?? sg.from, to: remap.get(sg.to) ?? sg.to }));
+    const id = lines[lid] ? uid('ln') : lid;
+    lines[id] = { ...l, id, stationIds: ids, segments: buildSegments(ids, oldSegs) };
+    lineOrder.push(id);
+    added++;
+  }
+  return { net: { stations, lines, lineOrder }, addedLines: added, sharedStations: shared };
 }

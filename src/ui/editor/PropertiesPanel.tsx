@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { ArrowLeftRight, Crosshair, Move, Plus, Scissors, Spline, Trash2, Waypoints } from 'lucide-react';
 import { useEditor } from '../../store/editorStore';
 import { LINE_PALETTE, isLoop, lineLength, segmentCoords, stationLineMap, terminalStationIds } from '../../network/ops';
-import { STATION_TYPES, type Line, type LineType, type LngLat, type Station } from '../../network/types';
+import { LINE_TYPES, STATION_TYPES, type Line, type LngLat, type Station } from '../../network/types';
 import { formatKm, haversine, polylineLength } from '../../lib/geo';
 import { fitNetwork, flyTo } from '../../map/mapRef';
 import { LineBadge } from '../common/LineBadge';
@@ -128,11 +128,6 @@ function nearestNeighbours(stations: Record<string, Station>, st: Station) {
 
 // ---------------------------------------------------------------- line
 
-const LINE_TYPES: { value: LineType; label: string }[] = [
-  { value: 'metro', label: 'Metro' },
-  { value: 'light_rail', label: 'Light rail' },
-  { value: 'other', label: 'Other' },
-];
 
 function LineProps({ line, onPicked }: { line: Line; onPicked?: () => void }) {
   const net = useEditor((s) => s.project!.network);
@@ -188,7 +183,7 @@ function LineProps({ line, onPicked }: { line: Line; onPicked?: () => void }) {
 
       <div>
         <span className="label">Type</span>
-        <div className="grid grid-cols-3 gap-1.5">
+        <div className="grid grid-cols-2 gap-1.5">
           {LINE_TYPES.map((t) => (
             <button key={t.value} onClick={() => update(line.id, { type: t.value })} className={`min-h-[44px] rounded-xl text-[14px] font-semibold ${line.type === t.value ? 'bg-ink text-white' : 'bg-mist'}`}>{t.label}</button>
           ))}

@@ -6,14 +6,14 @@ import { Modal } from '../common/Feedback';
 
 const STAGES: { id: ImportStage; label: string }[] = [
   { id: 'query', label: 'Query OpenStreetMap' },
-  { id: 'download', label: 'Download metro data' },
+  { id: 'download', label: 'Download transit data' },
   { id: 'parse', label: 'Rebuild lines & stations' },
 ];
 
 /** Modal that runs an OSM import with visible progress, cancel and retry. */
 export function ImportRunner({
   bbox,
-  kinds = ['subway', 'light_rail'],
+  kinds = ['subway', 'light_rail'] as RouteKind[],
   onDone,
   onCancel,
   onStartEmpty,
@@ -55,7 +55,7 @@ export function ImportRunner({
         <div className="flex items-center gap-3">
           <span className="grid h-11 w-11 place-items-center rounded-2xl bg-ink text-white"><TrainFront size={22} /></span>
           <div>
-            <h2 id="imp-title" className="text-[19px] font-extrabold leading-tight">Importing the metro network</h2>
+            <h2 id="imp-title" className="text-[19px] font-extrabold leading-tight">Importing the transit network</h2>
             <p className="text-[13px] text-[#5b616b]">Read-only from OpenStreetMap</p>
           </div>
         </div>

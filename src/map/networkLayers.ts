@@ -8,7 +8,7 @@ export const SRC = { segs: 'mv-segs', stations: 'mv-stations', original: 'mv-ori
 export const STATION_LAYERS = ['mv-st-regular', 'mv-st-interchange', 'mv-st-orphan'];
 export const SEGMENT_LAYERS = ['mv-seg'];
 
-type SegProps = { lineId: string; segIndex: number; color: string; slot: number };
+type SegProps = { lineId: string; segIndex: number; color: string; slot: number; type: string };
 type StProps = { id: string; name: string; kind: 'regular' | 'interchange' | 'terminal' | 'orphan'; color: string; planned: number };
 
 export function segmentsGeoJSON(net: Network): FeatureCollection<LineString, SegProps> {
@@ -39,7 +39,7 @@ export function segmentsGeoJSON(net: Network): FeatureCollection<LineString, Seg
       features.push({
         type: 'Feature',
         geometry: { type: 'LineString', coordinates: coords },
-        properties: { lineId: lid, segIndex: i, color: line.color, slot },
+        properties: { lineId: lid, segIndex: i, color: line.color, slot, type: line.type },
       });
     });
   }
@@ -86,6 +86,12 @@ export function draftGeoJSON(from: LngLat | null, to: LngLat | null): FeatureCol
 const width = (k: number): ExpressionSpecification => [
   'interpolate', ['exponential', 1.4], ['zoom'], 8, 1.5 * k, 11, 3.5 * k, 14, 7 * k, 17, 11 * k,
 ];
+/** Line width by mode: trams and funiculars thinner, commuter rail heavier. */
+const typeFactor: ExpressionSpecification = ['match', ['get', 'type'], 'tram', 0.62, 'funicular', 0.62, 'brt', 0.85, 'rail', 1.2, 'light_rail', 0.85, 1];
+const typedWidth = (k: number): ExpressionSpecification => [
+  'interpolate', ['exponential', 1.4], ['zoom'],
+  8, ['*', 1.5 * k, typeFactor], 11, ['*', 3.5 * k, typeFactor], 14, ['*', 7 * k, typeFactor], 17, ['*', 11 * k, typeFactor],
+];
 const stRadius = (k: number): ExpressionSpecification => [
   'interpolate', ['linear'], ['zoom'], 8, 2 * k, 11, 4 * k, 14, 7 * k, 17, 10 * k,
 ];
@@ -106,12 +112,24 @@ export function addNetworkLayers(map: MLMap) {
   add({
     id: 'mv-seg-highlight', type: 'line', source: SRC.segs, filter: ['==', ['get', 'lineId'], ''],
     layout: { 'line-cap': 'round', 'line-join': 'round' },
-    paint: { 'line-color': ['get', 'color'], 'line-width': width(2.4), 'line-opacity': 0.28, 'line-offset': slotOffset() },
+    paint: { 'line-color': ['get', 'color'], 'line-width': typedWidth(2.4), 'line-opacity': 0.28, 'line-offset': slotOffset() },
   });
   add({
     id: 'mv-seg', type: 'line', source: SRC.segs,
     layout: { 'line-cap': 'round', 'line-join': 'round' },
-    paint: { 'line-color': ['get', 'color'], 'line-width': width(1), 'line-offset': slotOffset() },
+    paint: { 'line-color': ['get', 'color'], 'line-width': typedWidth(1), 'line-offset': slotOffset() },
+  });
+  // Commuter rail: white dashes inside the line (classic railway look).
+  add({
+    id: 'mv-seg-rail', type: 'line', source: SRC.segs, filter: ['==', ['get', 'type'], 'rail'],
+    layout: { 'line-join': 'round' },
+    paint: { 'line-color': '#ffffff', 'line-width': typedWidth(0.32), 'line-dasharray': [2.2, 2.2], 'line-offset': slotOffset() },
+  });
+  // BRT: a white centre stripe, like a dedicated lane.
+  add({
+    id: 'mv-seg-brt', type: 'line', source: SRC.segs, filter: ['==', ['get', 'type'], 'brt'],
+    layout: { 'line-join': 'round', 'line-cap': 'round' },
+    paint: { 'line-color': '#ffffff', 'line-width': typedWidth(0.22), 'line-offset': slotOffset() },
   });
   add({
     id: 'mv-seg-selected', type: 'line', source: SRC.segs,

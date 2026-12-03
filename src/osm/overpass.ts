@@ -7,16 +7,39 @@ export const OVERPASS_ENDPOINTS = [
   'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
 ];
 
-export type RouteKind = 'subway' | 'light_rail' | 'monorail';
+export type RouteKind = 'subway' | 'light_rail' | 'tram' | 'rail' | 'brt' | 'funicular';
+
+export const ROUTE_KINDS: { id: RouteKind; label: string; hint: string }[] = [
+  { id: 'subway', label: 'Metro', hint: 'route=subway' },
+  { id: 'light_rail', label: 'Light rail', hint: 'route=light_rail' },
+  { id: 'tram', label: 'Tram', hint: 'route=tram' },
+  { id: 'rail', label: 'Commuter rail', hint: 'Marmaray, S-Bahn, RER… (commuter/suburban trains)' },
+  { id: 'brt', label: 'BRT / Metrobüs', hint: 'bus rapid transit networks' },
+  { id: 'funicular', label: 'Funicular', hint: 'route=funicular' },
+];
 
 /** bbox: [west, south, east, north] */
 export function buildMetroQuery(bbox: [number, number, number, number], kinds: RouteKind[]): string {
   const [w, s, e, n] = bbox.map((v) => +v.toFixed(5));
   const b = `${s},${w},${n},${e}`;
-  const routeRe = `^(${kinds.join('|')})$`;
-  const stationRe = kinds.includes('light_rail') ? 'subway|light_rail|monorail' : kinds.join('|');
-  return `[out:json][timeout:120];
-relation["type"="route"]["route"~"${routeRe}"](${b})->.routes;
+  const simple = kinds.filter((k) => ['subway', 'light_rail', 'tram', 'funicular'].includes(k));
+  const parts: string[] = [];
+  if (simple.length) parts.push(`relation["type"="route"]["route"~"^(${simple.join('|')})$"](${b});`);
+  if (kinds.includes('rail')) {
+    // Only urban/commuter trains — intercity routes would pull in hundreds of km of track.
+    parts.push(`relation["type"="route"]["route"="train"]["service"~"^(commuter|suburban|urban)$",i](${b});`);
+    parts.push(`relation["type"="route"]["route"="train"]["name"~"marmaray|banliy",i](${b});`);
+    parts.push(`relation["type"="route"]["route"="train"]["network"~"marmaray|s-bahn|rer|banliy",i](${b});`);
+  }
+  if (kinds.includes('brt')) {
+    parts.push(`relation["type"="route"]["route"="bus"]["network"~"metrob|brt|rapid transit|transmilenio|metrobus",i](${b});`);
+    parts.push(`relation["type"="route"]["route"="bus"]["name"~"metrob",i](${b});`);
+    parts.push(`relation["type"="route"]["route"="bus"]["bus"~"rapid|brt",i](${b});`);
+  }
+  return `[out:json][timeout:180];
+(
+  ${parts.join('\n  ')}
+)->.routes;
 .routes out body;
 rel(br.routes)["type"="route_master"]->.masters;
 .masters out body;
@@ -25,8 +48,8 @@ node(r.routes)->.stops;
 way(r.routes)->.ways;
 .ways out geom;
 (
-  node["railway"="station"]["station"~"${stationRe}"](${b});
-  node["public_transport"="station"]["subway"="yes"](${b});
+  node["railway"~"^(station|halt|tram_stop)$"]["name"](${b});
+  node["public_transport"="station"]["name"](${b});
 )->.stations;
 .stations out body;`;
 }

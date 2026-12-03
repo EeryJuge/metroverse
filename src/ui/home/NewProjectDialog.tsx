@@ -7,6 +7,7 @@ import { uid } from '../../lib/id';
 import { Modal } from '../common/Feedback';
 import { ImportRunner } from '../editor/ImportRunner';
 import type { RouteKind } from '../../osm/overpass';
+import { KindPicker, loadKinds } from '../common/KindPicker';
 
 /** A few well-known cities so the first project works without a search round-trip. */
 const QUICK: CityInfo[] = [
@@ -25,7 +26,7 @@ export function NewProjectDialog({ onClose, onCreate }: { onClose: () => void; o
   const [city, setCity] = useState<CityInfo | null>(null);
   const [mode, setMode] = useState<ProjectMode>('existing');
   const [name, setName] = useState('');
-  const [lightRail, setLightRail] = useState(true);
+  const [kinds, setKinds] = useState<RouteKind[]>(loadKinds);
   const [importing, setImporting] = useState(false);
 
   const pickCity = (c: CityInfo) => {
@@ -57,7 +58,6 @@ export function NewProjectDialog({ onClose, onCreate }: { onClose: () => void; o
   };
 
   if (importing && city) {
-    const kinds: RouteKind[] = lightRail ? ['subway', 'light_rail'] : ['subway'];
     return (
       <ImportRunner
         bbox={city.bbox}
@@ -86,23 +86,23 @@ export function NewProjectDialog({ onClose, onCreate }: { onClose: () => void; o
           {step === 'city' ? <CityStep onPick={pickCity} /> : (
             <div className="space-y-4">
               <div className="grid gap-3 sm:grid-cols-2">
-                <ModeCard active={mode === 'existing'} onClick={() => setMode('existing')} icon={<TrainFront size={22} />} title="Existing metro network"
-                  text="Import today's lines and stations from OpenStreetMap, then change anything." />
+                <ModeCard active={mode === 'existing'} onClick={() => setMode('existing')} icon={<TrainFront size={22} />} title="Existing network"
+                  text="Import today's metro, tram, rail and BRT lines from OpenStreetMap, then change anything." />
                 <ModeCard active={mode === 'empty'} onClick={() => setMode('empty')} icon={<MapIcon size={22} />} title="Empty map"
                   text="Only the geography. Design a network from scratch." />
               </div>
               {mode === 'existing' && (
-                <label className="flex min-h-[44px] items-center gap-3 rounded-xl bg-mist px-3 text-[15px]">
-                  <input type="checkbox" className="h-5 w-5 accent-ink" checked={lightRail} onChange={(e) => setLightRail(e.target.checked)} />
-                  Include light-rail metro lines
-                </label>
+                <div>
+                  <span className="label">Import these from OpenStreetMap</span>
+                  <KindPicker value={kinds} onChange={setKinds} />
+                </div>
               )}
               <div>
                 <label className="label" htmlFor="np-name">Project name</label>
                 <input id="np-name" className="field" value={name} onChange={(e) => setName(e.target.value)} enterKeyHint="go" onKeyDown={(e) => e.key === 'Enter' && create()} />
               </div>
               {mode === 'existing' && <p className="text-[13px] text-[#5b616b]">Needs an internet connection. OSM data can be incomplete; you'll see what's missing and can fix it. Nothing is uploaded to OpenStreetMap.</p>}
-              <button className="btn-primary w-full" onClick={create} data-autofocus>
+              <button className="btn-primary w-full" onClick={create} data-autofocus disabled={mode === 'existing' && !kinds.length}>
                 {mode === 'existing' ? 'Import and start' : 'Start with empty map'}
               </button>
             </div>

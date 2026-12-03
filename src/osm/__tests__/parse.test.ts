@@ -54,7 +54,7 @@ describe('parseOverpass', () => {
   it('handles an empty response', () => {
     const r = parseOverpass({ elements: [] });
     expect(r.network.lineOrder).toHaveLength(0);
-    expect(r.warnings[0].message).toMatch(/No metro routes/);
+    expect(r.warnings[0].message).toMatch(/No routes of the selected types/);
   });
 });
 

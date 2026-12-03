@@ -8,9 +8,12 @@
  *  - railway=station nodes  → used to name and position stations
  * Railway ways are never treated as lines on their own.
  */
-import { haversine, projectOnPolyline, sliceBetween } from '../lib/geo';
+import { haversine } from '../lib/geo';
 import { uid } from '../lib/id';
 import { LINE_PALETTE, buildSegments } from '../network/ops';
+import { TrackGraph, routeBetweenStops } from './trackGraph';
+import { normalizeName } from '../lib/text';
+export { normalizeName };
 import type { ImportWarning, Line, LineType, LngLat, Network, Station } from '../network/types';
 
 interface OsmNode { type: 'node'; id: number; lat: number; lon: number; tags?: Record<string, string> }
@@ -27,7 +30,6 @@ export interface ParseResult {
 const SAME_NAME_RADIUS = 600; // m — stops with the same name closer than this are one station
 const ANY_NAME_RADIUS = 60; // m — stops this close are one station whatever their names
 const STATION_NODE_RADIUS = 700; // m
-const TRACK_MAX_OFFSET = 400; // m — stations further than this from the track get straight segments
 const GAP_TOLERANCE = 40; // m
 
 const NAMED_COLORS: Record<string, string> = {
@@ -45,18 +47,6 @@ export function normalizeColor(c?: string): string | null {
     return `#${h[0]}${h[0]}${h[1]}${h[1]}${h[2]}${h[2]}`;
   }
   return NAMED_COLORS[v] ?? null;
-}
-
-export function normalizeName(n: string): string {
-  return n
-    .toLocaleLowerCase('en')
-    .replace(/ı/g, 'i')
-    .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '')
-    .replace(/\(.*?\)/g, ' ')
-    .replace(/\b(metro|subway|station|istasyonu|u-bahn|underground)\b/g, ' ')
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
-    .trim();
 }
 
 const coordOf = (n: OsmNode): LngLat => [n.lon, n.lat];
@@ -82,11 +72,11 @@ export function parseOverpass(json: unknown, opts: { lineTypes?: Record<string, 
   for (const m of masters) for (const mem of m.members) if (mem.type === 'relation') routeToMaster.set(mem.ref, m);
 
   const stationNodes = [...nodes.values()].filter(
-    (n) => n.tags && (n.tags.railway === 'station' || (n.tags.public_transport === 'station' && n.tags.name)),
+    (n) => n.tags?.name && (/^(station|halt|tram_stop)$/.test(n.tags.railway ?? '') || n.tags.public_transport === 'station'),
   );
 
   // ---- 1. read every route: ordered stops + stitched track ----
-  interface RouteData { rel: OsmRel; stops: StopRef[]; track: LngLat[]; gaps: number }
+  interface RouteData { rel: OsmRel; stops: StopRef[]; trackWays: LngLat[][] }
   const routeData: RouteData[] = [];
   let unnamedStops = 0;
   for (const rel of routes) {
@@ -122,8 +112,7 @@ export function parseOverpass(json: unknown, opts: { lineTypes?: Record<string, 
       .map((m) => ways.get(m.ref))
       .filter((w): w is OsmWay => !!w?.geometry?.length && w.tags?.railway !== 'platform' && w.tags?.public_transport !== 'platform')
       .map((w) => w.geometry!.map((p) => [p.lon, p.lat] as LngLat));
-    const { coords, gaps } = stitchWays(trackWays);
-    routeData.push({ rel, stops, track: coords, gaps });
+    routeData.push({ rel, stops, trackWays });
   }
   if (unnamedStops) warnings.push({ level: 'warning', message: `${unnamedStops} stop(s) have no name in OSM. They were named "Unnamed station".` });
 
@@ -151,14 +140,32 @@ export function parseOverpass(json: unknown, opts: { lineTypes?: Record<string, 
     return c;
   };
   const routeStationIds = new Map<number, string[]>();
+  let trimmedRoutes = 0;
   for (const rd of routeData) {
     const ids: string[] = [];
     for (const s of rd.stops) {
       const c = clusterFor(s);
       if (ids[ids.length - 1] !== c.id) ids.push(c.id);
     }
+    // Some relations list the stops of both directions (A…Z…A). Keep the first pass only,
+    // unless the repeat is the first stop closing a real loop.
+    const seen = new Set<string>();
+    let cut = ids.length;
+    for (let i = 0; i < ids.length; i++) {
+      if (seen.has(ids[i])) {
+        const closesLoop = i === ids.length - 1 && ids[i] === ids[0] && ids.length > 3;
+        if (!closesLoop) cut = i;
+        break;
+      }
+      seen.add(ids[i]);
+    }
+    if (cut < ids.length) {
+      ids.length = cut;
+      trimmedRoutes++;
+    }
     routeStationIds.set(rd.rel.id, ids);
   }
+  if (trimmedRoutes) warnings.push({ level: 'info', message: `${trimmedRoutes} route(s) listed their stops twice (both directions); only one direction was used.` });
   // Snap clusters to proper station nodes (better names and positions).
   for (const c of clusters) {
     let best: OsmNode | null = null;
@@ -180,8 +187,12 @@ export function parseOverpass(json: unknown, opts: { lineTypes?: Record<string, 
   // ---- 3. group routes into lines ----
   const groups = new Map<string, { master?: OsmRel; routes: RouteData[] }>();
   for (const rd of routeData) {
-    const m = routeToMaster.get(rd.rel.id);
-    const key = m ? `m${m.id}` : `r:${rd.rel.tags?.ref || rd.rel.tags?.name || rd.rel.id}`;
+    const t = rd.rel.tags ?? {};
+    // Bus rapid transit (e.g. İstanbul Metrobüs) runs many overlapping services on one corridor:
+    // show it as one line per network, with branches only where it reaches new stops.
+    const brtKey = t.route === 'bus' ? `brt:${normalizeName(t.network || 'brt')}` : null;
+    const m = brtKey ? undefined : routeToMaster.get(rd.rel.id);
+    const key = brtKey ?? (m ? `m${m.id}` : `r:${t.route}:${t.ref || t.name || rd.rel.id}`);
     const g = groups.get(key) ?? { master: m, routes: [] };
     g.routes.push(rd);
     groups.set(key, g);
@@ -198,8 +209,11 @@ export function parseOverpass(json: unknown, opts: { lineTypes?: Record<string, 
     const tags = { ...(g.routes[0].rel.tags ?? {}), ...(g.master?.tags ?? {}) };
     const ref = tags.ref || g.routes.find((r) => r.rel.tags?.ref)?.rel.tags?.ref || '';
     const routeKind = g.routes[0].rel.tags?.route ?? 'subway';
-    const type: LineType = opts.lineTypes?.[routeKind] ?? (routeKind === 'subway' ? 'metro' : routeKind === 'light_rail' ? 'light_rail' : 'other');
-    const baseName = cleanLineName(g.master?.tags?.name || g.routes[0].rel.tags?.name || '', ref);
+    const type: LineType = opts.lineTypes?.[routeKind] ?? ROUTE_TO_TYPE[routeKind] ?? 'other';
+    const network0 = g.routes[0].rel.tags?.network ?? '';
+    const baseName = type === 'brt' && network0
+      ? network0
+      : cleanLineName(g.master?.tags?.name || g.routes[0].rel.tags?.name || '', ref);
     let color = normalizeColor(g.master?.tags?.colour || g.master?.tags?.color) ||
       normalizeColor(g.routes.map((r) => r.rel.tags?.colour || r.rel.tags?.color).find(Boolean));
     if (!color) {
@@ -211,7 +225,7 @@ export function parseOverpass(json: unknown, opts: { lineTypes?: Record<string, 
 
     // Longest route first; others are kept only if they serve stations the kept ones don't (branches).
     const sorted = [...g.routes].sort(
-      (a, b) => (routeStationIds.get(b.rel.id)!.length - routeStationIds.get(a.rel.id)!.length) || b.track.length - a.track.length,
+      (a, b) => (routeStationIds.get(b.rel.id)!.length - routeStationIds.get(a.rel.id)!.length) || b.trackWays.length - a.trackWays.length,
     );
     const covered = new Set<string>();
     const chosen: RouteData[] = [];
@@ -225,10 +239,13 @@ export function parseOverpass(json: unknown, opts: { lineTypes?: Record<string, 
       chosen.push(rd);
       ids.forEach((id) => covered.add(id));
     }
+    // One track graph per line from every variant's ways (better connectivity than any single relation).
+    const graph = new TrackGraph(g.routes.flatMap((r) => r.trackWays));
+    const clusterById = new Map(clusters.map((c) => [c.id, c]));
     chosen.forEach((rd, vi) => {
       const ids = routeStationIds.get(rd.rel.id)!;
       const lineId = uid('ln');
-      const { segVia, offTrack } = sliceTrack(ids.map((id) => clusters.find((c) => c.id === id)!.coord), rd.track);
+      const { segVia, offTrack } = routeBetweenStops(ids.map((id) => clusterById.get(id)!.coord), graph);
       const segments = buildSegments(ids, []).map((s, i) => ({ ...s, via: segVia[i] ?? [] }));
       const number = (ref || baseName.slice(0, 4) || `L${lineEntries.length + 1}`) + (vi ? ` ${String.fromCharCode(65 + vi)}` : '');
       const name = (baseName || ref || 'Line') + (vi ? ` (branch ${vi + 1})` : '');
@@ -236,9 +253,8 @@ export function parseOverpass(json: unknown, opts: { lineTypes?: Record<string, 
         id: lineId, name, number, color: color!, type, stationIds: ids, segments,
         osmRefs: [`relation/${rd.rel.id}`, ...(g.master ? [`relation/${g.master.id}`] : [])],
       };
-      if (!rd.track.length) warnings.push({ level: 'warning', lineId, message: `${number}: no track geometry in OSM; straight segments were drawn between stations.` });
-      else if (rd.gaps) warnings.push({ level: 'warning', lineId, message: `${number}: track geometry has ${rd.gaps} gap(s) in OSM; check the alignment.` });
-      if (offTrack) warnings.push({ level: 'warning', lineId, message: `${number}: ${offTrack} segment(s) could not be matched to the track and were drawn straight.` });
+      if (!graph.size) warnings.push({ level: 'warning', lineId, message: `${number}: no track geometry in OSM; straight segments were drawn between stations.` });
+      else if (offTrack) warnings.push({ level: 'warning', lineId, message: `${number}: ${offTrack} segment(s) could not be matched to the track and were drawn straight.` });
       lineEntries.push({ sortKey: ref || name, line });
     });
   }
@@ -259,12 +275,22 @@ export function parseOverpass(json: unknown, opts: { lineTypes?: Record<string, 
     warnings.push({
       level: 'warning',
       message: stationNodes.length
-        ? `OSM has ${stationNodes.length} metro station(s) here but no route relations, so lines could not be rebuilt. Draw the lines manually.`
-        : 'No metro routes were found in OpenStreetMap for this area.',
+        ? `OSM has ${stationNodes.length} station(s) here but no route relations for the selected types, so lines could not be rebuilt. Draw the lines manually.`
+        : 'No routes of the selected types were found in OpenStreetMap for this area.',
     });
   }
   return { network, warnings };
 }
+
+const ROUTE_TO_TYPE: Record<string, LineType> = {
+  subway: 'metro',
+  light_rail: 'light_rail',
+  tram: 'tram',
+  train: 'rail',
+  bus: 'brt',
+  funicular: 'funicular',
+  monorail: 'other',
+};
 
 function cleanLineName(name: string, ref: string): string {
   let n = name.trim();
@@ -300,29 +326,4 @@ export function stitchWays(ways: LngLat[][]): { coords: LngLat[]; gaps: number }
     out.push(...(o.d < 1 ? seg.slice(1) : seg));
   }
   return { coords: out, gaps };
-}
-
-/** For each consecutive station pair, the track points between them. */
-export function sliceTrack(stationCoords: LngLat[], track: LngLat[]): { segVia: LngLat[][]; offTrack: number } {
-  const n = stationCoords.length;
-  if (track.length < 2 || n < 2) return { segVia: [], offTrack: 0 };
-  let proj = stationCoords.map((c) => projectOnPolyline(c, track)!);
-  // If stops run against the stitched direction, flip the track.
-  if (proj[0].along > proj[n - 1].along) {
-    track = track.slice().reverse();
-    proj = stationCoords.map((c) => projectOnPolyline(c, track)!);
-  }
-  const segVia: LngLat[][] = [];
-  let offTrack = 0;
-  for (let i = 0; i < n - 1; i++) {
-    const a = proj[i];
-    const b = proj[i + 1];
-    if (a.distance > TRACK_MAX_OFFSET || b.distance > TRACK_MAX_OFFSET || b.along < a.along - 50) {
-      segVia.push([]);
-      offTrack++;
-      continue;
-    }
-    segVia.push([a.point, ...sliceBetween(track, a, b), b.point]);
-  }
-  return { segVia, offTrack };
 }

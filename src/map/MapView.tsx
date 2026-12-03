@@ -158,7 +158,7 @@ export function MapView() {
     if (!map) return;
     const apply = () => {
       const vis = (on: boolean) => (on ? 'visible' : 'none');
-      for (const id of ['mv-seg', 'mv-seg-highlight', 'mv-seg-selected']) map.setLayoutProperty(id, 'visibility', vis(layers.lines));
+      for (const id of ['mv-seg', 'mv-seg-rail', 'mv-seg-brt', 'mv-seg-highlight', 'mv-seg-selected']) map.setLayoutProperty(id, 'visibility', vis(layers.lines));
       for (const id of [...STATION_LAYERS, 'mv-st-selected', 'mv-st-hover']) map.setLayoutProperty(id, 'visibility', vis(layers.stations));
       map.setLayoutProperty('mv-labels', 'visibility', vis(layers.labels && layers.stations));
       map.setLayoutProperty('mv-original', 'visibility', vis(layers.original));

@@ -19,7 +19,17 @@ export const STATION_TYPES: { value: StationType; label: string }[] = [
 ];
 // "Interchange" and "Terminal" are not stored: they are derived from how lines use the station.
 
-export type LineType = 'metro' | 'light_rail' | 'other';
+export type LineType = 'metro' | 'light_rail' | 'tram' | 'rail' | 'brt' | 'funicular' | 'other';
+
+export const LINE_TYPES: { value: LineType; label: string }[] = [
+  { value: 'metro', label: 'Metro' },
+  { value: 'light_rail', label: 'Light rail' },
+  { value: 'tram', label: 'Tram' },
+  { value: 'rail', label: 'Commuter rail' },
+  { value: 'brt', label: 'BRT / Metrobüs' },
+  { value: 'funicular', label: 'Funicular' },
+  { value: 'other', label: 'Other' },
+];
 
 export interface Station {
   id: string;

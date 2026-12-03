@@ -10,7 +10,11 @@ import { downloadText, projectToJson, safeFileName } from '../../storage/project
 import { useOnline } from '../../hooks/useLayout';
 import { LineBadge } from '../common/LineBadge';
 import { ImportRunner } from './ImportRunner';
-import type { Network } from '../../network/types';
+import type { ImportReport, Network } from '../../network/types';
+import { mergeNetworks } from '../../network/ops';
+import type { RouteKind } from '../../osm/overpass';
+import { KindPicker, loadKinds } from '../common/KindPicker';
+import { Modal } from '../common/Feedback';
 
 // ---------------------------------------------------------------- lines
 
@@ -165,6 +169,7 @@ export function MapDataPanel() {
   const setLayer = useEditor((s) => s.setLayer);
   const [showWarnings, setShowWarnings] = useState(false);
   const [importArea, setImportArea] = useState<[number, number, number, number] | null>(null);
+  const [kinds, setKinds] = useState<RouteKind[]>(loadKinds);
   const online = useOnline();
   const report = project.importReport;
 
@@ -235,9 +240,11 @@ export function MapDataPanel() {
           <p className="text-[14px] text-[#5b616b]">This project started from an empty map. You can still pull in the real network as a starting point.</p>
         )}
         <p className="text-[12px] text-[#8a8f98]">Your edits stay in this app. Nothing is ever uploaded to OpenStreetMap.</p>
+        <span className="label mt-3">Import from OpenStreetMap</span>
+        <KindPicker value={kinds} onChange={setKinds} />
         <div className="grid grid-cols-2 gap-2">
-          <button className="btn-soft px-2 text-[14px]" disabled={!online} onClick={() => setImportArea(project.city.bbox)}><RefreshCw size={17} />Import city</button>
-          <button className="btn-soft px-2 text-[14px]" disabled={!online} onClick={() => setImportArea(viewBbox())}><RefreshCw size={17} />Import view</button>
+          <button className="btn-soft px-2 text-[14px]" disabled={!online || !kinds.length} onClick={() => setImportArea(project.city.bbox)}><RefreshCw size={17} />Import city</button>
+          <button className="btn-soft px-2 text-[14px]" disabled={!online || !kinds.length} onClick={() => setImportArea(viewBbox())}><RefreshCw size={17} />Import view</button>
         </div>
         {!online && <p className="text-[13px] text-[#a86a00]">Offline — importing needs a connection. Editing keeps working.</p>}
       </section>
@@ -249,33 +256,57 @@ export function MapDataPanel() {
         </button>
       </section>
 
-      {importArea && <EditorImport bbox={importArea} onClose={() => setImportArea(null)} />}
+      {importArea && <EditorImport bbox={importArea} kinds={kinds} onClose={() => setImportArea(null)} />}
     </div>
   );
 }
 
-function EditorImport({ bbox, onClose }: { bbox: [number, number, number, number]; onClose: () => void }) {
+function EditorImport({ bbox, kinds, onClose }: { bbox: [number, number, number, number]; kinds: RouteKind[]; onClose: () => void }) {
   const project = useEditor((s) => s.project!);
   const commit = useEditor((s) => s.commit);
   const patch = useEditor((s) => s.patchProject);
-  const ask = useEditor((s) => s.askConfirm);
   const toast = useEditor((s) => s.toast);
+  const [result, setResult] = useState<{ network: Network; report: ImportReport } | null>(null);
   const hasContent = project.network.lineOrder.length > 0 || Object.keys(project.network.stations).length > 0;
+
+  const replace = (network: Network, report: ImportReport) => {
+    commit(() => network);
+    patch({ originalNetworkSnapshot: network, importReport: report });
+    fitNetwork(network);
+    toast(`Imported ${report.lineCount} lines`, 'success');
+    onClose();
+  };
+  const add = (network: Network, report: ImportReport) => {
+    const r = mergeNetworks(project.network, network);
+    commit(() => r.net);
+    const snap = project.originalNetworkSnapshot ? mergeNetworks(project.originalNetworkSnapshot, network).net : network;
+    patch({ originalNetworkSnapshot: snap, importReport: { ...report, warnings: [...report.warnings] } });
+    toast(`Added ${r.addedLines} lines${r.sharedStations ? ` · ${r.sharedStations} shared stations` : ''}`, 'success');
+    onClose();
+  };
+
+  if (result) {
+    return (
+      <Modal onClose={onClose} labelledBy="merge-title">
+        <div className="p-6">
+          <h2 id="merge-title" className="text-[20px] font-extrabold leading-tight">{result.report.lineCount} lines found</h2>
+          <p className="mt-2 text-[15px] text-[#5b616b]">Add them to your current network, or replace everything? Stations with the same name nearby become shared interchanges. You can undo either.</p>
+          <div className="mt-6 flex flex-col gap-2">
+            <button data-autofocus className="btn-primary" disabled={!result.report.lineCount} onClick={() => add(result.network, result.report)}>Add to my network</button>
+            <button className="btn-soft text-[#c4201a]" onClick={() => replace(result.network, result.report)}>Replace everything</button>
+            <button className="btn-ghost" onClick={onClose}>Cancel</button>
+          </div>
+        </div>
+      </Modal>
+    );
+  }
+
   return (
     <ImportRunner
       bbox={bbox}
+      kinds={kinds}
       onCancel={onClose}
-      onDone={async ({ network, report }) => {
-        if (hasContent && !(await ask({ title: 'Replace the current network?', body: 'The imported OSM network replaces your current lines and stations. You can undo this.', confirmLabel: 'Replace', danger: true }))) {
-          onClose();
-          return;
-        }
-        commit(() => network as Network);
-        patch({ originalNetworkSnapshot: network, importReport: report });
-        fitNetwork(network);
-        toast(`Imported ${report.lineCount} lines`, 'success');
-        onClose();
-      }}
+      onDone={({ network, report }) => (hasContent ? setResult({ network, report }) : replace(network, report))}
     />
   );
 }
